@@ -1,0 +1,16 @@
+services:
+  trading-journal:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: trading-journal-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - DATA_DIR=/app/data
+      - PORT=3000
+    volumes:
+      # IMPORTANTE: montar siempre en disco local del host Linux (nunca sobre SMB/NFS)
+      - ./data:/app/data

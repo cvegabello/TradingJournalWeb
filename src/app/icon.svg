@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#060911" />
+    </linearGradient>
+    <linearGradient id="curve" x1="12" y1="46" x2="52" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+  </defs>
+
+  <!-- Fondo oscuro mesa de trading -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#1e293b" stroke-width="2.5" />
+
+  <!-- Velas japonesas estilizadas en el fondo -->
+  <!-- Vela 1 bajista discreta -->
+  <line x1="18" y1="28" x2="18" y2="48" stroke="#f43f5e" stroke-width="2" stroke-linecap="round" opacity="0.75" />
+  <rect x="14.5" y="33" width="7" height="10" rx="1.5" fill="#f43f5e" opacity="0.8" />
+
+  <!-- Vela 2 alcista -->
+  <line x1="31" y1="20" x2="31" y2="44" stroke="#10b981" stroke-width="2" stroke-linecap="round" opacity="0.85" />
+  <rect x="27.5" y="25" width="7" height="13" rx="1.5" fill="#10b981" opacity="0.85" />
+
+  <!-- Vela 3 alcista fuerte -->
+  <line x1="45" y1="12" x2="45" y2="36" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" opacity="0.9" />
+  <rect x="41.5" y="16" width="7" height="14" rx="1.5" fill="#38bdf8" opacity="0.85" />
+
+  <!-- Curva de equidad ascendente brillante -->
+  <path
+    d="M11 47 L22 39 L31 41 L49 17"
+    stroke="url(#curve)"
+    stroke-width="3.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <!-- Punto final activo -->
+  <circle cx="49" cy="17" r="3.5" fill="#10b981" stroke="#090d16" stroke-width="1.5" />
+</svg>
