@@ -30,3 +30,8 @@ Consulta el `SKILL.md` correspondiente en `.agents/skills/` antes de implementar
 - `trading-analytics-pivot`: KPIs financieros, Cubo/Tabla Dinámica y modal de doble clic (`Ctrl+V` + Logs).
 - `nt8-telemetry-contract`: Contrato JSON estándar y endpoint `/api/ingest` para auto-exportación futura desde C# (Opción C).
 - `portable-linux-deploy`: Configuración portable (`DATA_DIR`), `standalone` y Dockerfile/Compose para servidor Linux.
+
+## 5. Flujo de Versionado, Git y GitHub (Obligatorio al cerrar cambios)
+1. **Control de Versión Visible:** En cada cambio a la aplicación, incrementar la versión en `src/lib/app-version.ts` y `package.json` para confirmar en el footer (`V...`) que se está ejecutando la versión correcta.
+2. **Validación Previa:** Verificar `npx tsc --noEmit`, `npm run build` y las pruebas aplicables antes de dar por terminado un cambio.
+3. **Respaldo en Git y GitHub:** Como parte final de cada tarea con cambios, ejecutar `git add`, `git commit` (con mensaje claro en español) y `git push origin main` al repositorio remoto (`https://github.com/cvegabello/TradingJournalWeb.git`), verificando siempre que `data/` y archivos sensibles sigan excluidos por `.gitignore`.
