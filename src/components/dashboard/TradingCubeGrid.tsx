@@ -31,7 +31,8 @@ export type CubeDimension =
   | 'date'
   | 'strategy_version'
   | 'exit_name'
-  | 'hour_block';
+  | 'hour_block'
+  | 'tag';
 
 interface TradingCubeGridProps {
   campaigns: AnalyticsCampaignRow[];
@@ -40,6 +41,7 @@ interface TradingCubeGridProps {
     byStrategyVersion: CubeGroupRow[];
     byExitName: CubeGroupRow[];
     byHourBlock: CubeGroupRow[];
+    byTag: CubeGroupRow[];
   };
   isExpanded: boolean;
   onToggleExpand: () => void;
@@ -53,6 +55,7 @@ const DIMENSION_OPTIONS: Array<{ id: CubeDimension; label: string }> = [
   { id: 'strategy_version', label: 'Por Estrategia + Versión' },
   { id: 'exit_name', label: 'Por Motivo de Salida' },
   { id: 'hour_block', label: 'Por Hora del Día' },
+  { id: 'tag', label: 'Por Etiqueta' },
 ];
 
 function formatMoney(value: number, showPlus = false): string {
@@ -87,7 +90,9 @@ export function TradingCubeGrid({
                 ? 'Sesiones por Día (diferenciadas por Cuenta, Entorno y Estrategia). Haz doble clic en cualquier fila para subir gráficas y comentarios del día.'
                 : dimension === 'exit_name'
                   ? 'Agrupación a nivel de patas por motivo de salida (Exit name).'
-                  : 'Totales agregados por la dimensión seleccionada.'}
+                  : dimension === 'tag'
+                    ? 'Comparativa por Etiqueta (#tag). Una campaña con varias etiquetas participa en cada grupo.'
+                    : 'Totales agregados por la dimensión seleccionada.'}
           </p>
         </div>
 
@@ -154,7 +159,9 @@ export function TradingCubeGrid({
                 ? cubes.byStrategyVersion
                 : dimension === 'exit_name'
                   ? cubes.byExitName
-                  : cubes.byHourBlock
+                  : dimension === 'tag'
+                    ? cubes.byTag
+                    : cubes.byHourBlock
           }
         />
       )}
@@ -248,21 +255,42 @@ function CampaignsTable({
       campaignColumnHelper.accessor('setupName', {
         header: 'Setup',
         cell: ({ row }) => (
-          <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-100">
-              {row.original.setupName}
-            </span>
-            <span
-              className={`rounded px-2 py-0.5 font-semibold ${
-                isExpanded ? 'text-xs' : 'text-[11px]'
-              } ${
-                row.original.direction === 'LONG'
-                  ? 'bg-emerald-500/15 text-emerald-300'
-                  : 'bg-rose-500/15 text-rose-300'
-              }`}
-            >
-              {row.original.direction}
-            </span>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-slate-100">
+                {row.original.setupName}
+              </span>
+              <span
+                className={`rounded px-2 py-0.5 font-semibold ${
+                  isExpanded ? 'text-xs' : 'text-[11px]'
+                } ${
+                  row.original.direction === 'LONG'
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-rose-500/15 text-rose-300'
+                }`}
+              >
+                {row.original.direction}
+              </span>
+            </div>
+            {row.original.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {row.original.tags.slice(0, 3).map((t) => (
+                  <span
+                    key={t}
+                    className={`rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-300 ${
+                      isExpanded ? 'text-[11px]' : 'text-[10px]'
+                    }`}
+                  >
+                    #{t}
+                  </span>
+                ))}
+                {row.original.tags.length > 3 && (
+                  <span className="text-[10px] text-slate-400">
+                    +{row.original.tags.length - 3}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         ),
       }),
@@ -506,7 +534,9 @@ function GroupedCubeTable({
         ? 'Estrategia + Versión'
         : dimension === 'exit_name'
           ? 'Motivo de Salida (Exit name)'
-          : 'Franja Horaria';
+          : dimension === 'tag'
+            ? 'Etiqueta (Tag)'
+            : 'Franja Horaria';
 
   const countTitle = dimension === 'exit_name' ? 'Patas' : 'Campañas';
 
@@ -516,9 +546,25 @@ function GroupedCubeTable({
         header: dimTitle,
         cell: ({ row }) => (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono font-semibold text-slate-100">
-              {row.original.label}
-            </span>
+            {dimension === 'tag' && row.original.key !== '__untagged__' ? (
+              <span
+                className={`rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300 ring-1 ring-sky-500/30 ${
+                  isExpanded ? 'text-sm' : 'text-xs'
+                }`}
+              >
+                {row.original.label}
+              </span>
+            ) : (
+              <span
+                className={`font-semibold ${
+                  row.original.key === '__untagged__'
+                    ? 'text-slate-400'
+                    : 'font-mono text-slate-100'
+                }`}
+              >
+                {row.original.label}
+              </span>
+            )}
             {row.original.isZeroTradeDay && (
               <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
                 Día $0.00

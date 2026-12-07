@@ -29,6 +29,7 @@ export async function GET(request: Request) {
       direction,
       setupName: searchParams.get('setupName') || undefined,
       exitName: searchParams.get('exitName') || undefined,
+      tag: searchParams.get('tag') || undefined,
       hourFrom: optionalInt(searchParams.get('hourFrom')),
       hourTo: optionalInt(searchParams.get('hourTo')),
     };

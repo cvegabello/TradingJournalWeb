@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { eq, like } from 'drizzle-orm';
 
 import { db } from '@/db';
-import { accounts, sessions, strategies, strategyVersions } from '@/db/schema';
+import { accounts, campaigns, sessions, strategies, strategyVersions } from '@/db/schema';
 import { queryAnalyticsDashboard } from './analytics';
 import { commitImportedBatches } from './import-service';
 import { parseNt8WorkbookBuffer } from './nt8-parser';
@@ -56,6 +56,18 @@ async function main() {
     })
     .run();
 
+  // Asignar tags a una de las 2 campañas para validar filtro y cubo byTag
+  const campRows = db
+    .select()
+    .from(campaigns)
+    .innerJoin(sessions, eq(campaigns.sessionId, sessions.id))
+    .where(eq(sessions.accountId, acc.id))
+    .all();
+  db.update(campaigns)
+    .set({ tagsJson: JSON.stringify(['tendencia', 'noticia-cpi']) })
+    .where(eq(campaigns.id, campRows[0].campaigns.id))
+    .run();
+
   const res = queryAnalyticsDashboard({ accountId: acc.id });
 
   assert.equal(res.kpis.totalCampaigns, 2);
@@ -74,9 +86,18 @@ async function main() {
   assert.equal(res.cubes.byExitName.length, 2);
   assert.equal(res.cubes.byHourBlock.length, 1);
   assert.equal(res.cubes.byStrategyVersion.length, 1);
+  assert.equal(res.cubes.byTag.length, 3); // #tendencia, #noticia-cpi, Sin etiqueta
+  assert.ok(res.filterOptions.tags.includes('noticia-cpi'));
+
+  const filteredByTag = queryAnalyticsDashboard({
+    accountId: acc.id,
+    tag: 'noticia-cpi',
+  });
+  assert.equal(filteredByTag.kpis.totalCampaigns, 1);
+  assert.equal(filteredByTag.kpis.netPnl, 56.2);
 
   console.log('✓ KPIs exactos (PnL, WinRate, PF, Expectancy, MaxDD, Días $0.00)');
-  console.log('✓ 4 dimensiones del Cubo y curvas verificadas');
+  console.log('✓ 5 dimensiones del Cubo (incluyendo Por Etiqueta y filtro tag) verificadas');
 
   // Limpieza
   db.transaction((tx) => {

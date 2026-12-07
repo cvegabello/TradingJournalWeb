@@ -24,6 +24,7 @@ export interface AnalyticsFilters {
   direction?: TradeDirection;
   setupName?: string;
   exitName?: string;
+  tag?: string;
   hourFrom?: number;
   hourTo?: number;
 }
@@ -72,6 +73,7 @@ export interface AnalyticsCampaignRow {
   mfeMax: number;
   hasRawLog: boolean;
   tagsCount: number;
+  tags: string[];
   attachmentsCount: number;
   legs: AnalyticsLegRow[];
 }
@@ -168,6 +170,7 @@ export interface AnalyticsFilterOptions {
   instruments: string[];
   setups: string[];
   exitNames: string[];
+  tags: string[];
 }
 
 export interface AnalyticsDashboardResponse {
@@ -184,8 +187,31 @@ export interface AnalyticsDashboardResponse {
     byStrategyVersion: CubeGroupRow[];
     byExitName: CubeGroupRow[];
     byHourBlock: CubeGroupRow[];
+    byTag: CubeGroupRow[];
   };
   filterOptions: AnalyticsFilterOptions;
+}
+
+export function normalizeTag(raw: string): string {
+  return raw.trim().replace(/^#+/, '').toLowerCase();
+}
+
+export function parseTagsJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const clean = normalizeTag(item);
+        if (clean) seen.add(clean);
+      }
+    }
+    return Array.from(seen);
+  } catch {
+    return [];
+  }
 }
 
 function extractHourFromIso(iso: string): number {
@@ -327,6 +353,17 @@ export function getAnalyticsFilterOptions(): AnalyticsFilterOptions {
     .orderBy(asc(tradeLegs.exitName))
     .all();
 
+  const tagRows = db
+    .select({ tagsJson: campaigns.tagsJson })
+    .from(campaigns)
+    .all();
+  const uniqueTags = new Set<string>();
+  for (const row of tagRows) {
+    for (const t of parseTagsJson(row.tagsJson)) {
+      uniqueTags.add(t);
+    }
+  }
+
   return {
     accounts: accountRows,
     strategies: strategyRows.map((s) => ({
@@ -336,6 +373,7 @@ export function getAnalyticsFilterOptions(): AnalyticsFilterOptions {
     instruments: instrumentRows.map((r) => r.instrument),
     setups: setupRows.map((r) => r.setupName),
     exitNames: exitRows.map((r) => r.exitName),
+    tags: Array.from(uniqueTags).sort(),
   };
 }
 
@@ -495,7 +533,8 @@ export function queryAnalyticsDashboard(
     }
   }
 
-  // Filtrado por hora y motivo de salida
+  // Filtrado por hora, motivo de salida y etiqueta
+  const normalizedFilterTag = filters.tag ? normalizeTag(filters.tag) : undefined;
   const filteredCampaigns: AnalyticsCampaignRow[] = [];
   for (const row of rawCampaigns) {
     const hourBucket = extractHourFromIso(row.entryTime);
@@ -522,14 +561,9 @@ export function queryAnalyticsDashboard(
       continue;
     }
 
-    let tagsCount = 0;
-    if (row.tagsJson) {
-      try {
-        const parsed = JSON.parse(row.tagsJson);
-        if (Array.isArray(parsed)) tagsCount = parsed.length;
-      } catch {
-        tagsCount = 0;
-      }
+    const tags = parseTagsJson(row.tagsJson);
+    if (normalizedFilterTag && !tags.includes(normalizedFilterTag)) {
+      continue;
     }
 
     filteredCampaigns.push({
@@ -558,7 +592,8 @@ export function queryAnalyticsDashboard(
       maeMax: row.maeMax,
       mfeMax: row.mfeMax,
       hasRawLog: Boolean(row.rawLog && row.rawLog.trim().length > 0),
-      tagsCount,
+      tagsCount: tags.length,
+      tags,
       attachmentsCount: attachmentCounts.get(row.id) ?? 0,
       legs: campLegs,
     });
@@ -683,6 +718,7 @@ export function queryAnalyticsDashboard(
     filters.direction ||
       filters.setupName ||
       filters.exitName ||
+      normalizedFilterTag ||
       filters.hourFrom !== undefined ||
       filters.hourTo !== undefined
   );
@@ -892,6 +928,52 @@ export function queryAnalyticsDashboard(
     winRate: row.winRate,
   }));
 
+  // 4.5 Por Etiqueta (Tag) — una campaña multi-tag participa en cada uno de sus tags
+  const campsByTag = new Map<string, AnalyticsCampaignRow[]>();
+  const untaggedCamps: AnalyticsCampaignRow[] = [];
+  for (const camp of filteredCampaigns) {
+    if (camp.tags.length === 0) {
+      untaggedCamps.push(camp);
+      continue;
+    }
+    for (const tag of camp.tags) {
+      const list = campsByTag.get(tag) ?? [];
+      list.push(camp);
+      campsByTag.set(tag, list);
+    }
+  }
+
+  const byTag: CubeGroupRow[] = Array.from(campsByTag.entries())
+    .map(([tag, list]) =>
+      buildGroupStats(
+        `tag:${tag}`,
+        `#${tag}`,
+        list.map((c) => ({
+          netPnl: c.netPnl,
+          commission: c.commission,
+          mae: c.maeMax,
+          mfe: c.mfeMax,
+        }))
+      )
+    )
+    .sort((a, b) => b.netPnl - a.netPnl);
+
+  if (untaggedCamps.length > 0) {
+    byTag.push(
+      buildGroupStats(
+        '__untagged__',
+        'Sin etiqueta',
+        untaggedCamps.map((c) => ({
+          netPnl: c.netPnl,
+          commission: c.commission,
+          mae: c.maeMax,
+          mfe: c.mfeMax,
+        })),
+        'Campañas aún sin clasificar'
+      )
+    );
+  }
+
   return {
     kpis,
     charts: {
@@ -906,6 +988,7 @@ export function queryAnalyticsDashboard(
       byStrategyVersion,
       byExitName,
       byHourBlock,
+      byTag,
     },
     filterOptions: getAnalyticsFilterOptions(),
   };

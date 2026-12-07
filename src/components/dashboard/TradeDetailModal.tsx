@@ -131,6 +131,7 @@ export function TradeDetailModal({
   const [rawLog, setRawLog] = useState('');
   const [traderNotes, setTraderNotes] = useState('');
   const [tags, setTags] = useState<string[]>([]);
+  const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState('');
   const [logMode, setLogMode] = useState<'formatted' | 'edit'>('formatted');
 
@@ -154,6 +155,7 @@ export function TradeDetailModal({
       setRawLog(c.rawLog ?? '');
       setTraderNotes(c.traderNotes ?? '');
       setTags(c.tags ?? []);
+      setAvailableTags(Array.isArray(json.availableTags) ? json.availableTags : []);
       setLogMode(c.rawLog && c.rawLog.trim() ? 'formatted' : 'edit');
     } catch (err) {
       setError(
@@ -184,11 +186,17 @@ export function TradeDetailModal({
     );
   }
 
-  function handleAddCustomTag() {
-    const clean = customTagInput.trim().toLowerCase();
+  function handleAddCustomTag(overrideTag?: string) {
+    const clean = (overrideTag ?? customTagInput)
+      .trim()
+      .replace(/^#+/, '')
+      .toLowerCase();
     if (!clean) return;
     if (!tags.includes(clean)) {
       setTags((prev) => [...prev, clean]);
+    }
+    if (!availableTags.includes(clean)) {
+      setAvailableTags((prev) => [...prev, clean].sort());
     }
     setCustomTagInput('');
   }
@@ -506,44 +514,92 @@ export function TradeDetailModal({
                         </button>
                       );
                     })}
-                    {tags
+                    {Array.from(new Set([...availableTags, ...tags]))
                       .filter(
                         (t) => !(QUICK_TAGS as readonly string[]).includes(t)
                       )
-                      .map((custom) => (
-                        <button
-                          key={custom}
-                          type="button"
-                          onClick={() => toggleTag(custom)}
-                          className="rounded-full bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-300 ring-1 ring-sky-500/40"
-                          title="Clic para quitar"
-                        >
-                          #{custom} ×
-                        </button>
-                      ))}
+                      .sort()
+                      .map((custom) => {
+                        const active = tags.includes(custom);
+                        return (
+                          <button
+                            key={custom}
+                            type="button"
+                            onClick={() => toggleTag(custom)}
+                            className={`rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                              active
+                                ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                                : 'border border-dashed border-slate-700 bg-slate-900/70 text-slate-400 hover:border-sky-500/40 hover:text-sky-200'
+                            }`}
+                            title={
+                              active
+                                ? 'Clic para quitar de este trade'
+                                : 'Etiqueta usada en otros trades · Clic para aplicar'
+                            }
+                          >
+                            #{custom} {active ? '×' : '+'}
+                          </button>
+                        );
+                      })}
                   </div>
 
-                  <div className="flex gap-2 pt-1">
-                    <input
-                      value={customTagInput}
-                      onChange={(e) => setCustomTagInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleAddCustomTag();
-                        }
-                      }}
-                      placeholder="Etiqueta personalizada..."
-                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddCustomTag}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Añadir
-                    </button>
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex gap-2">
+                      <input
+                        list="nt8-available-tags"
+                        value={customTagInput}
+                        onChange={(e) => setCustomTagInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomTag();
+                          }
+                        }}
+                        placeholder="Etiqueta personalizada (autocompleta existentes)..."
+                        className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                      />
+                      <datalist id="nt8-available-tags">
+                        {Array.from(new Set([...QUICK_TAGS, ...availableTags]))
+                          .sort()
+                          .map((t) => (
+                            <option key={t} value={t} />
+                          ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        onClick={() => handleAddCustomTag()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:bg-slate-800"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Añadir
+                      </button>
+                    </div>
+
+                    {customTagInput.trim().length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {Array.from(new Set([...QUICK_TAGS, ...availableTags]))
+                          .filter(
+                            (t) =>
+                              t.includes(
+                                customTagInput
+                                  .trim()
+                                  .replace(/^#+/, '')
+                                  .toLowerCase()
+                              ) && !tags.includes(t)
+                          )
+                          .slice(0, 6)
+                          .map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => handleAddCustomTag(sug)}
+                              className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                            >
+                              Usar #{sug}
+                            </button>
+                          ))}
+                      </div>
+                    )}
                   </div>
                 </div>
 

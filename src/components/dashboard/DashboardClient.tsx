@@ -21,6 +21,7 @@ interface FilterState {
   direction: string;
   setupName: string;
   exitName: string;
+  tag: string;
   hourFrom: string;
   hourTo: string;
 }
@@ -35,6 +36,7 @@ const EMPTY_FILTERS: FilterState = {
   direction: '',
   setupName: '',
   exitName: '',
+  tag: '',
   hourFrom: '',
   hourTo: '',
 };
@@ -318,6 +320,24 @@ export function DashboardClient({
               onChange={(e) => updateFilter('hourTo', e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
             />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[10px] uppercase tracking-wider text-slate-400">
+              Etiqueta (Tag)
+            </label>
+            <select
+              value={filters.tag}
+              onChange={(e) => updateFilter('tag', e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+            >
+              <option value="">Todas</option>
+              {data.filterOptions.tags.map((t) => (
+                <option key={t} value={t}>
+                  #{t}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </section>

@@ -13,6 +13,7 @@ import {
   tradeLegs,
 } from '@/db/schema';
 import { apiErrorResponse, parseNumericId } from '@/lib/api-utils';
+import { normalizeTag, parseTagsJson } from '@/lib/analytics';
 
 const updateCampaignSchema = z.object({
   traderNotes: z.string().max(5000).optional().nullable(),
@@ -104,10 +105,21 @@ export async function GET(
       .orderBy(asc(attachments.id))
       .all();
 
+    const allTagRows = db
+      .select({ tagsJson: campaigns.tagsJson })
+      .from(campaigns)
+      .all();
+    const availableTagsSet = new Set<string>();
+    for (const tRow of allTagRows) {
+      for (const t of parseTagsJson(tRow.tagsJson)) {
+        availableTagsSet.add(t);
+      }
+    }
+
     return NextResponse.json({
       campaign: {
         ...row,
-        tags: parseJsonSafe<string[]>(row.tagsJson, []),
+        tags: parseTagsJson(row.tagsJson),
         telemetry: parseJsonSafe<Record<string, unknown> | null>(
           row.telemetryJson,
           null
@@ -118,6 +130,7 @@ export async function GET(
           url: `/api/media/${m.filePath}`,
         })),
       },
+      availableTags: Array.from(availableTagsSet).sort(),
     });
   } catch (error) {
     return apiErrorResponse(
@@ -156,6 +169,13 @@ export async function PATCH(
     const body = await request.json();
     const parsed = updateCampaignSchema.parse(body);
 
+    const normalizedTags =
+      parsed.tags !== undefined
+        ? Array.from(
+            new Set(parsed.tags.map((t) => normalizeTag(t)).filter(Boolean))
+          )
+        : undefined;
+
     const updated = db
       .update(campaigns)
       .set({
@@ -168,8 +188,8 @@ export async function PATCH(
             ? parsed.rawLog || null
             : existing.rawLog,
         tagsJson:
-          parsed.tags !== undefined
-            ? JSON.stringify(Array.from(new Set(parsed.tags)))
+          normalizedTags !== undefined
+            ? JSON.stringify(normalizedTags)
             : existing.tagsJson,
         telemetryJson:
           parsed.telemetry !== undefined
