@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 
 import type { TradingEnvironment } from '@/db/schema';
+import type { AuditIncompleteDate } from '@/lib/analytics';
 import type { AccountWithCount, StrategyWithVersions } from '@/lib/catalogs';
 import type {
   ImportPreviewResponse,
@@ -40,6 +41,7 @@ interface Nt8ImporterProps {
   strategies: StrategyWithVersions[];
   initialZeroTradeSessions: ZeroTradeSessionRow[];
   initialLoadedSessions: LoadedSessionSummary[];
+  initialAuditIncompleteDates?: AuditIncompleteDate[];
 }
 
 interface BatchOverrideState {
@@ -61,6 +63,7 @@ export function Nt8Importer({
   strategies,
   initialZeroTradeSessions,
   initialLoadedSessions,
+  initialAuditIncompleteDates = [],
 }: Nt8ImporterProps) {
   const [activeTab, setActiveTab] = useState<ImporterTab>('upload');
 
@@ -411,6 +414,38 @@ export function Nt8Importer({
       {/* PESTAÑA 1: CARGAR EXCEL / CSV (ANCHO COMPLETO LIMPIO) */}
       {activeTab === 'upload' && (
         <div className="space-y-6">
+          {initialAuditIncompleteDates.length > 0 && (
+            <div className="flex flex-col gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-200 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div>
+                  <span className="font-semibold">
+                    Auditoría de sesiones ({initialAuditIncompleteDates.length}{' '}
+                    fecha(s) incompleta(s)):
+                  </span>{' '}
+                  <span>
+                    {initialAuditIncompleteDates
+                      .slice(0, 3)
+                      .map(
+                        (a) =>
+                          `${a.sessionDate} (falta ${a.missingStrategies.join(
+                            ', '
+                          )})`
+                      )
+                      .join(' · ')}
+                    . ¿Falta cargar su Excel o registrar un Día $0.00?
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('zero_day')}
+                className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-100 hover:bg-amber-500/30"
+              >
+                Registrar Día $0.00
+              </button>
+            </div>
+          )}
           <div
             onDragOver={(e) => {
               e.preventDefault();

@@ -19,29 +19,35 @@ function formatUsd(value: number, showPlus = false): string {
 export function KpiCards({
   kpis,
   compact = false,
+  fullWidth = false,
 }: {
   kpis: DashboardKpis;
   compact?: boolean;
+  fullWidth?: boolean;
 }) {
   const isNetPositive = kpis.netPnl >= 0;
   const isExpectancyPositive = kpis.expectancy >= 0;
 
+  const gridClass = fullWidth
+    ? 'grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6'
+    : 'grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6';
+
   const cardClass = compact
-    ? 'rounded-xl border border-slate-800 bg-[#0f1624] px-3 py-2.5'
-    : 'rounded-xl border border-slate-800 bg-[#0f1624] p-4';
+    ? 'rounded-xl border border-slate-800 bg-[#0f1624] px-3.5 py-2.5'
+    : 'rounded-xl border border-slate-800 bg-[#0f1624] p-5';
   const titleClass = compact
-    ? 'flex items-center justify-between text-[11px] text-slate-400'
-    : 'flex items-center justify-between text-xs text-slate-400';
+    ? 'flex items-center justify-between text-xs font-medium text-slate-400'
+    : 'flex items-center justify-between text-sm font-medium text-slate-400';
   const valueClass = compact
-    ? 'mt-1 text-lg font-bold tabular-nums tracking-tight'
-    : 'mt-2 text-2xl font-bold tabular-nums tracking-tight';
+    ? 'mt-1 text-xl font-bold tabular-nums tracking-tight'
+    : 'mt-2 text-3xl font-bold tabular-nums tracking-tight';
   const subClass = compact
-    ? 'mt-0.5 truncate text-[10px] tabular-nums text-slate-400'
-    : 'mt-1 text-[11px] tabular-nums text-slate-400';
-  const iconClass = compact ? 'h-3.5 w-3.5' : 'h-4 w-4';
+    ? 'mt-0.5 truncate text-xs tabular-nums text-slate-400'
+    : 'mt-1.5 text-xs tabular-nums text-slate-400';
+  const iconClass = compact ? 'h-4 w-4' : 'h-5 w-5';
 
   return (
-    <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+    <section className={gridClass}>
       {/* 1. PnL Neto */}
       <div className={cardClass}>
         <div className={titleClass}>
@@ -131,7 +137,7 @@ export function KpiCards({
           {kpis.activeDays}{' '}
           <span
             className={`${
-              compact ? 'text-sm' : 'text-base'
+              compact ? 'text-sm' : 'text-lg'
             } font-medium text-slate-400`}
           >
             / {kpis.zeroTradeDays}

@@ -25,6 +25,7 @@ export interface AnalyticsFilters {
   setupName?: string;
   exitName?: string;
   tag?: string;
+  searchText?: string;
   hourFrom?: number;
   hourTo?: number;
 }
@@ -72,6 +73,7 @@ export interface AnalyticsCampaignRow {
   maeMax: number;
   mfeMax: number;
   hasRawLog: boolean;
+  hasNotes: boolean;
   tagsCount: number;
   tags: string[];
   attachmentsCount: number;
@@ -157,6 +159,13 @@ export interface CubeGroupRow {
   instrument?: string;
   attachmentsCount?: number;
   hasNotes?: boolean;
+  missingStrategies?: string[];
+}
+
+export interface AuditIncompleteDate {
+  sessionDate: string;
+  presentStrategies: string[];
+  missingStrategies: string[];
 }
 
 export interface AnalyticsFilterOptions {
@@ -173,10 +182,42 @@ export interface AnalyticsFilterOptions {
   tags: string[];
 }
 
+export type TimeGranularity =
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'quarterly'
+  | 'semiannual'
+  | 'yearly';
+
+export interface TimePeriodRow extends CubeGroupRow {
+  activeDays: number;
+  zeroTradeDays: number;
+  children: CubeGroupRow[];
+}
+
+export interface ComparativeEquityPoint {
+  index: number;
+  label: string;
+  sessionDate: string;
+  entryTime: string;
+  strategyCode: string;
+  setupName: string;
+  tradePnl: number;
+  Combinado: number;
+  [strategyCode: string]: number | string;
+}
+
+export interface ComparativeEquityData {
+  strategies: string[];
+  points: ComparativeEquityPoint[];
+}
+
 export interface AnalyticsDashboardResponse {
   kpis: DashboardKpis;
   charts: {
     equityCurve: EquityPoint[];
+    comparativeEquity: ComparativeEquityData;
     dailyPnl: DailyPnlPoint[];
     hourlyPnl: HourlyPnlPoint[];
     exitPnl: ExitPnlPoint[];
@@ -184,12 +225,210 @@ export interface AnalyticsDashboardResponse {
   campaigns: AnalyticsCampaignRow[];
   cubes: {
     byDate: CubeGroupRow[];
+    timePeriods: {
+      weekly: TimePeriodRow[];
+      monthly: TimePeriodRow[];
+      quarterly: TimePeriodRow[];
+      semiannual: TimePeriodRow[];
+      yearly: TimePeriodRow[];
+    };
     byStrategyVersion: CubeGroupRow[];
     byExitName: CubeGroupRow[];
     byHourBlock: CubeGroupRow[];
     byTag: CubeGroupRow[];
   };
   filterOptions: AnalyticsFilterOptions;
+  auditIncompleteDates: AuditIncompleteDate[];
+}
+
+const MONTHS_ES_SHORT = [
+  'Ene',
+  'Feb',
+  'Mar',
+  'Abr',
+  'May',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dic',
+];
+
+const MONTHS_ES_FULL = [
+  'Enero',
+  'Febrero',
+  'Marzo',
+  'Abril',
+  'Mayo',
+  'Junio',
+  'Julio',
+  'Agosto',
+  'Septiembre',
+  'Octubre',
+  'Noviembre',
+  'Diciembre',
+];
+
+function formatShortUtcDate(d: Date): string {
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  const month = MONTHS_ES_SHORT[d.getUTCMonth()] ?? '';
+  return `${day} ${month}`;
+}
+
+function getTimeBucketMeta(
+  dateStr: string,
+  granularity: Exclude<TimeGranularity, 'daily'>
+): { key: string; label: string; sortKey: string } {
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) {
+    return { key: dateStr, label: dateStr, sortKey: dateStr };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]); // 1..12
+  const day = Number(match[3]);
+
+  if (granularity === 'yearly') {
+    return {
+      key: String(year),
+      label: String(year),
+      sortKey: String(year),
+    };
+  }
+
+  if (granularity === 'semiannual') {
+    const sem = month <= 6 ? 1 : 2;
+    const rangeLabel = sem === 1 ? 'Ene–Jun' : 'Jul–Dic';
+    return {
+      key: `${year}-S${sem}`,
+      label: `${year}-S${sem} (${rangeLabel})`,
+      sortKey: `${year}-S${sem}`,
+    };
+  }
+
+  if (granularity === 'quarterly') {
+    const quarter = Math.ceil(month / 3);
+    const ranges = ['Ene–Mar', 'Abr–Jun', 'Jul–Sep', 'Oct–Dic'];
+    return {
+      key: `${year}-Q${quarter}`,
+      label: `${year}-Q${quarter} (${ranges[quarter - 1]})`,
+      sortKey: `${year}-Q${quarter}`,
+    };
+  }
+
+  if (granularity === 'monthly') {
+    const mm = String(month).padStart(2, '0');
+    const monthName = MONTHS_ES_FULL[month - 1] ?? mm;
+    return {
+      key: `${year}-${mm}`,
+      label: `${year}-${mm} · ${monthName}`,
+      sortKey: `${year}-${mm}`,
+    };
+  }
+
+  // Semanal ISO (Lunes a Domingo en UTC)
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  const dayNum = utc.getUTCDay() || 7; // 1=Lun..7=Dom
+  const thursday = new Date(utc);
+  thursday.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+  const isoYear = thursday.getUTCFullYear();
+  const yearStart = new Date(Date.UTC(isoYear, 0, 1));
+  const weekNo = Math.ceil(
+    ((thursday.getTime() - yearStart.getTime()) / 86400000 + 1) / 7
+  );
+
+  const monday = new Date(utc);
+  monday.setUTCDate(utc.getUTCDate() - (dayNum - 1));
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+
+  const wkStr = String(weekNo).padStart(2, '0');
+  return {
+    key: `${isoYear}-W${wkStr}`,
+    label: `Sem ${wkStr} · ${formatShortUtcDate(monday)} – ${formatShortUtcDate(
+      sunday
+    )} ${isoYear}`,
+    sortKey: `${isoYear}-W${wkStr}`,
+  };
+}
+
+function buildTimePeriodRows(
+  granularity: Exclude<TimeGranularity, 'daily'>,
+  filteredCampaigns: AnalyticsCampaignRow[],
+  byDateRows: CubeGroupRow[]
+): TimePeriodRow[] {
+  const campsByBucket = new Map<string, AnalyticsCampaignRow[]>();
+  const childrenByBucket = new Map<string, CubeGroupRow[]>();
+  const metaByBucket = new Map<
+    string,
+    { key: string; label: string; sortKey: string }
+  >();
+
+  for (const camp of filteredCampaigns) {
+    const meta = getTimeBucketMeta(camp.sessionDate, granularity);
+    metaByBucket.set(meta.key, meta);
+    const list = campsByBucket.get(meta.key) ?? [];
+    list.push(camp);
+    campsByBucket.set(meta.key, list);
+  }
+
+  for (const dayRow of byDateRows) {
+    const meta = getTimeBucketMeta(dayRow.label, granularity);
+    metaByBucket.set(meta.key, meta);
+    const list = childrenByBucket.get(meta.key) ?? [];
+    list.push(dayRow);
+    childrenByBucket.set(meta.key, list);
+  }
+
+  const rows: TimePeriodRow[] = Array.from(metaByBucket.entries())
+    .sort(([, a], [, b]) => b.sortKey.localeCompare(a.sortKey))
+    .map(([key, meta]) => {
+      const bucketCamps = campsByBucket.get(key) ?? [];
+      const bucketChildren = childrenByBucket.get(key) ?? [];
+      const activeDates = new Set(bucketCamps.map((c) => c.sessionDate));
+      const zeroTradeDays = bucketChildren.filter((c) => c.isZeroTradeDay).length;
+
+      if (bucketCamps.length === 0) {
+        return {
+          key,
+          label: meta.label,
+          subLabel: `${zeroTradeDays} día(s) $0.00`,
+          count: 0,
+          wins: 0,
+          winRate: 0,
+          profitFactorLabel: 'N/A',
+          netPnl: 0,
+          commission: 0,
+          maeMax: 0,
+          mfeMax: 0,
+          isZeroTradeDay: true,
+          activeDays: 0,
+          zeroTradeDays,
+          children: bucketChildren,
+        };
+      }
+
+      const stats = buildGroupStats(
+        key,
+        meta.label,
+        bucketCamps.map((c) => ({
+          netPnl: c.netPnl,
+          commission: c.commission,
+          mae: c.maeMax,
+          mfe: c.mfeMax,
+        }))
+      );
+
+      return {
+        ...stats,
+        activeDays: activeDates.size,
+        zeroTradeDays,
+        children: bucketChildren,
+      };
+    });
+
+  return rows;
 }
 
 export function normalizeTag(raw: string): string {
@@ -466,6 +705,7 @@ export function queryAnalyticsDashboard(
       maeMax: campaigns.maeMax,
       mfeMax: campaigns.mfeMax,
       rawLog: campaigns.rawLog,
+      traderNotes: campaigns.traderNotes,
       tagsJson: campaigns.tagsJson,
     })
     .from(campaigns)
@@ -533,8 +773,9 @@ export function queryAnalyticsDashboard(
     }
   }
 
-  // Filtrado por hora, motivo de salida y etiqueta
+  // Filtrado por hora, motivo de salida, etiqueta y búsqueda en notas/log
   const normalizedFilterTag = filters.tag ? normalizeTag(filters.tag) : undefined;
+  const searchNeedle = filters.searchText?.trim().toLowerCase() || '';
   const filteredCampaigns: AnalyticsCampaignRow[] = [];
   for (const row of rawCampaigns) {
     const hourBucket = extractHourFromIso(row.entryTime);
@@ -566,6 +807,16 @@ export function queryAnalyticsDashboard(
       continue;
     }
 
+    if (searchNeedle) {
+      const notesMatch = (row.traderNotes ?? '')
+        .toLowerCase()
+        .includes(searchNeedle);
+      const logMatch = (row.rawLog ?? '').toLowerCase().includes(searchNeedle);
+      if (!notesMatch && !logMatch) {
+        continue;
+      }
+    }
+
     filteredCampaigns.push({
       id: row.id,
       sessionId: row.sessionId,
@@ -592,6 +843,7 @@ export function queryAnalyticsDashboard(
       maeMax: row.maeMax,
       mfeMax: row.mfeMax,
       hasRawLog: Boolean(row.rawLog && row.rawLog.trim().length > 0),
+      hasNotes: Boolean(row.traderNotes && row.traderNotes.trim().length > 0),
       tagsCount: tags.length,
       tags,
       attachmentsCount: attachmentCounts.get(row.id) ?? 0,
@@ -616,6 +868,14 @@ export function queryAnalyticsDashboard(
 
   const equityCurve: EquityPoint[] = [];
   const activeDatesSet = new Set<string>();
+  const strategyCodesInOrder = Array.from(
+    new Set(filteredCampaigns.map((c) => c.strategyCode))
+  ).sort();
+  const runningByStrategy: Record<string, number> = {};
+  for (const code of strategyCodesInOrder) {
+    runningByStrategy[code] = 0;
+  }
+  const comparativePoints: ComparativeEquityPoint[] = [];
 
   filteredCampaigns.forEach((camp, idx) => {
     netPnl += camp.netPnl;
@@ -635,6 +895,10 @@ export function queryAnalyticsDashboard(
     }
 
     runningEquity = round2(runningEquity + camp.netPnl);
+    runningByStrategy[camp.strategyCode] = round2(
+      (runningByStrategy[camp.strategyCode] ?? 0) + camp.netPnl
+    );
+
     if (runningEquity > peakEquity) {
       peakEquity = runningEquity;
     }
@@ -643,16 +907,34 @@ export function queryAnalyticsDashboard(
       maxDrawdown = Math.abs(drawdown);
     }
 
+    const label = `#${idx + 1} · ${camp.sessionDate}`;
+    const entryTimeFormatted = camp.entryTime.replace('T', ' ');
+
     equityCurve.push({
       index: idx + 1,
-      label: `#${idx + 1} · ${camp.sessionDate}`,
+      label,
       sessionDate: camp.sessionDate,
-      entryTime: camp.entryTime.replace('T', ' '),
+      entryTime: entryTimeFormatted,
       setupName: camp.setupName,
       tradePnl: camp.netPnl,
       equity: runningEquity,
       drawdown,
     });
+
+    const compPoint: ComparativeEquityPoint = {
+      index: idx + 1,
+      label,
+      sessionDate: camp.sessionDate,
+      entryTime: entryTimeFormatted,
+      strategyCode: camp.strategyCode,
+      setupName: camp.setupName,
+      tradePnl: camp.netPnl,
+      Combinado: runningEquity,
+    };
+    for (const code of strategyCodesInOrder) {
+      compPoint[code] = runningByStrategy[code];
+    }
+    comparativePoints.push(compPoint);
   });
 
   const totalCampaigns = filteredCampaigns.length;
@@ -719,6 +1001,7 @@ export function queryAnalyticsDashboard(
       filters.setupName ||
       filters.exitName ||
       normalizedFilterTag ||
+      searchNeedle ||
       filters.hourFrom !== undefined ||
       filters.hourTo !== undefined
   );
@@ -974,10 +1257,71 @@ export function queryAnalyticsDashboard(
     );
   }
 
+  // Auditoría de estrategias activas faltantes por fecha (ej. falta cargar Excel o Día $0.00)
+  const auditMap = new Map<string, AuditIncompleteDate>();
+  if (!filters.strategyId && !filters.strategyVersionId && !hasTradeLevelFilter) {
+    const activeStratRows = db
+      .selectDistinct({ codeName: strategies.codeName })
+      .from(strategies)
+      .innerJoin(strategyVersions, eq(strategyVersions.strategyId, strategies.id))
+      .where(
+        and(
+          eq(strategies.traderId, 'default'),
+          eq(strategyVersions.isActive, true)
+        )
+      )
+      .all()
+      .map((r) => r.codeName);
+
+    if (activeStratRows.length >= 2) {
+      const presentByDate = new Map<string, Set<string>>();
+      for (const row of byDate) {
+        if (!row.label || !row.strategyCode) continue;
+        const set = presentByDate.get(row.label) ?? new Set<string>();
+        set.add(row.strategyCode);
+        presentByDate.set(row.label, set);
+      }
+
+      for (const [date, presentSet] of presentByDate.entries()) {
+        const missing = activeStratRows.filter((code) => !presentSet.has(code));
+        if (missing.length > 0) {
+          auditMap.set(date, {
+            sessionDate: date,
+            presentStrategies: Array.from(presentSet).sort(),
+            missingStrategies: missing.sort(),
+          });
+        }
+      }
+
+      for (const row of byDate) {
+        const audit = auditMap.get(row.label);
+        if (audit) {
+          row.missingStrategies = audit.missingStrategies;
+        }
+      }
+    }
+  }
+
+  const auditIncompleteDates = Array.from(auditMap.values()).sort((a, b) =>
+    b.sessionDate.localeCompare(a.sessionDate)
+  );
+
+  const timePeriods = {
+    weekly: buildTimePeriodRows('weekly', filteredCampaigns, byDate),
+    monthly: buildTimePeriodRows('monthly', filteredCampaigns, byDate),
+    quarterly: buildTimePeriodRows('quarterly', filteredCampaigns, byDate),
+    semiannual: buildTimePeriodRows('semiannual', filteredCampaigns, byDate),
+    yearly: buildTimePeriodRows('yearly', filteredCampaigns, byDate),
+  };
+
   return {
     kpis,
     charts: {
       equityCurve,
+      comparativeEquity: {
+        strategies: strategyCodesInOrder,
+        points: comparativePoints,
+      },
       dailyPnl,
       hourlyPnl,
       exitPnl,
@@ -985,11 +1329,21 @@ export function queryAnalyticsDashboard(
     campaigns: filteredCampaigns,
     cubes: {
       byDate,
+      timePeriods,
       byStrategyVersion,
       byExitName,
       byHourBlock,
       byTag,
     },
     filterOptions: getAnalyticsFilterOptions(),
+    auditIncompleteDates,
   };
+}
+
+/**
+ * Reutilizable desde /importar para advertir qué fechas tienen sesiones de solo una
+ * de las estrategias activas del catálogo.
+ */
+export function computeSessionCoverageAudit(): AuditIncompleteDate[] {
+  return queryAnalyticsDashboard().auditIncompleteDates;
 }

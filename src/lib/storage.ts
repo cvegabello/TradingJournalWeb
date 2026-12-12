@@ -30,8 +30,16 @@ export function getInboxFailedDir(): string {
   return path.join(getInboxDir(), 'failed');
 }
 
+export function getBackupsDir(): string {
+  return path.join(getDataDir(), 'backups');
+}
+
+export function getBackupConfigPath(): string {
+  return path.join(getDataDir(), 'backup-config.json');
+}
+
 /**
- * Crea automáticamente la estructura DATA_DIR, media/ e inbox/ si no existe.
+ * Crea automáticamente la estructura DATA_DIR, media/, inbox/ y backups/ si no existe.
  */
 export function ensureDataDirectories(): void {
   const dirs = [
@@ -40,6 +48,7 @@ export function ensureDataDirectories(): void {
     getInboxDir(),
     getInboxProcessedDir(),
     getInboxFailedDir(),
+    getBackupsDir(),
   ];
 
   for (const dir of dirs) {

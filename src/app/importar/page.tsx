@@ -7,6 +7,7 @@ import {
   listAccountsWithCounts,
   listStrategiesWithVersions,
 } from '@/lib/catalogs';
+import { computeSessionCoverageAudit } from '@/lib/analytics';
 import { listLoadedSessions } from '@/lib/sessions-service';
 
 export const dynamic = 'force-dynamic';
@@ -15,6 +16,7 @@ export default function ImportarPage() {
   const accountsList = listAccountsWithCounts();
   const strategiesList = listStrategiesWithVersions();
   const loadedSessions = listLoadedSessions();
+  const auditIncompleteDates = computeSessionCoverageAudit();
   const zeroSessions = db
     .select({
       id: sessions.id,
@@ -44,6 +46,7 @@ export default function ImportarPage() {
       strategies={strategiesList}
       initialZeroTradeSessions={zeroSessions}
       initialLoadedSessions={loadedSessions}
+      initialAuditIncompleteDates={auditIncompleteDates}
     />
   );
 }

@@ -64,7 +64,11 @@ async function main() {
     .where(eq(sessions.accountId, acc.id))
     .all();
   db.update(campaigns)
-    .set({ tagsJson: JSON.stringify(['tendencia', 'noticia-cpi']) })
+    .set({
+      tagsJson: JSON.stringify(['tendencia', 'noticia-cpi']),
+      traderNotes: 'Entrada limpia con 10.0tk de profundidad',
+      rawLog: '10:40 - [DUMBO] OK',
+    })
     .where(eq(campaigns.id, campRows[0].campaigns.id))
     .run();
 
@@ -88,6 +92,18 @@ async function main() {
   assert.equal(res.cubes.byStrategyVersion.length, 1);
   assert.equal(res.cubes.byTag.length, 3); // #tendencia, #noticia-cpi, Sin etiqueta
   assert.ok(res.filterOptions.tags.includes('noticia-cpi'));
+  assert.equal(res.cubes.timePeriods.monthly.length, 1);
+  assert.equal(res.cubes.timePeriods.quarterly.length, 1);
+  assert.equal(res.cubes.timePeriods.semiannual.length, 1);
+  assert.equal(res.cubes.timePeriods.yearly.length, 1);
+  assert.equal(res.cubes.timePeriods.monthly[0].key, '2026-11');
+  assert.equal(res.cubes.timePeriods.quarterly[0].key, '2026-Q4');
+  assert.equal(res.cubes.timePeriods.semiannual[0].key, '2026-S2');
+  assert.equal(res.cubes.timePeriods.yearly[0].key, '2026');
+  assert.equal(res.cubes.timePeriods.monthly[0].activeDays, 1);
+  assert.equal(res.cubes.timePeriods.monthly[0].zeroTradeDays, 1);
+  assert.equal(res.charts.comparativeEquity.points.length, 2);
+  assert.equal(res.charts.comparativeEquity.points[1].Combinado, 37.4);
 
   const filteredByTag = queryAnalyticsDashboard({
     accountId: acc.id,
@@ -95,9 +111,18 @@ async function main() {
   });
   assert.equal(filteredByTag.kpis.totalCampaigns, 1);
   assert.equal(filteredByTag.kpis.netPnl, 56.2);
+  assert.equal(filteredByTag.campaigns[0].hasNotes, true);
+  assert.equal(filteredByTag.campaigns[0].hasRawLog, true);
+
+  const filteredByText = queryAnalyticsDashboard({
+    accountId: acc.id,
+    searchText: '10.0tk',
+  });
+  assert.equal(filteredByText.kpis.totalCampaigns, 1);
+  assert.equal(filteredByText.kpis.netPnl, 56.2);
 
   console.log('✓ KPIs exactos (PnL, WinRate, PF, Expectancy, MaxDD, Días $0.00)');
-  console.log('✓ 5 dimensiones del Cubo (incluyendo Por Etiqueta y filtro tag) verificadas');
+  console.log('✓ 5 dimensiones del Cubo, filtro tag y búsqueda en notas/log verificados');
 
   // Limpieza
   db.transaction((tx) => {

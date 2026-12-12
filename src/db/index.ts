@@ -43,4 +43,51 @@ export function getDb(): JournalDb {
   return globalForDb.__journalDb;
 }
 
-export const db = getDb();
+/**
+ * Consolida los cambios pendientes del archivo WAL dentro de journal.db.
+ */
+export function walCheckpoint(): void {
+  const sqlite = getSqlite();
+  sqlite.pragma('wal_checkpoint(TRUNCATE)');
+}
+
+/**
+ * Cierra limpiamente la conexión SQLite actual (requerido antes de restaurar un backup).
+ */
+export function closeDbConnection(): void {
+  const sqlite = globalForDb.__journalSqlite;
+  if (sqlite) {
+    try {
+      sqlite.pragma('wal_checkpoint(TRUNCATE)');
+    } catch {
+      // Ignorar si ya estaba cerrado o en lectura
+    }
+    try {
+      sqlite.close();
+    } catch {
+      // Ignorar si ya estaba cerrado
+    }
+  }
+  globalForDb.__journalSqlite = undefined;
+  globalForDb.__journalDb = undefined;
+}
+
+/**
+ * Reabre la conexión SQLite/Drizzle después de una restauración.
+ */
+export function resetDbConnection(): JournalDb {
+  closeDbConnection();
+  return getDb();
+}
+
+/**
+ * Proxy dinámico sobre getDb() para que todos los módulos que importan `{ db }`
+ * usen siempre la conexión activa incluso tras una restauración de backup.
+ */
+export const db: JournalDb = new Proxy({} as JournalDb, {
+  get(_target, prop) {
+    const currentDb = getDb();
+    const value = Reflect.get(currentDb, prop, currentDb);
+    return typeof value === 'function' ? value.bind(currentDb) : value;
+  },
+});
