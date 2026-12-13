@@ -11,6 +11,49 @@ const globalForDb = globalThis as unknown as {
   __journalDb?: JournalDb;
 };
 
+function ensureSchemaCompatibility(sqlite: Database.Database): void {
+  const tables = sqlite
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .all() as Array<{ name: string }>;
+  const tableSet = new Set(tables.map((t) => t.name));
+
+  if (tableSet.has('sessions')) {
+    const cols = sqlite
+      .prepare('PRAGMA table_info(sessions)')
+      .all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+
+    if (!colNames.has('run_id')) {
+      sqlite.exec('ALTER TABLE sessions ADD COLUMN run_id TEXT;');
+    }
+    if (!colNames.has('is_sealed')) {
+      sqlite.exec(
+        'ALTER TABLE sessions ADD COLUMN is_sealed INTEGER NOT NULL DEFAULT 0;'
+      );
+    }
+    if (!colNames.has('source_origin')) {
+      sqlite.exec('ALTER TABLE sessions ADD COLUMN source_origin TEXT;');
+    }
+  }
+
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS ingest_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      loaded_at TEXT NOT NULL,
+      trade_time TEXT NOT NULL,
+      session_date TEXT,
+      strategy_version TEXT NOT NULL,
+      account_name TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      status TEXT NOT NULL,
+      description TEXT NOT NULL,
+      source_ref TEXT,
+      summary_text TEXT
+    );
+    CREATE INDEX IF NOT EXISTS ingest_logs_loaded_at_idx ON ingest_logs(loaded_at);
+  `);
+}
+
 function createConnection(): { sqlite: Database.Database; db: JournalDb } {
   ensureDataDirectories();
   const dbPath = getDbPath();
@@ -20,6 +63,7 @@ function createConnection(): { sqlite: Database.Database; db: JournalDb } {
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');
   sqlite.pragma('busy_timeout = 5000');
+  ensureSchemaCompatibility(sqlite);
 
   const db = drizzle(sqlite, { schema });
   return { sqlite, db };

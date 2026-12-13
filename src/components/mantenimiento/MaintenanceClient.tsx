@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Save,
   ShieldCheck,
+  Trash2,
   UploadCloud,
 } from 'lucide-react';
 
@@ -74,6 +75,9 @@ export function MaintenanceClient({
   const [retentionCount, setRetentionCount] = useState(
     initialData.config.retentionCount
   );
+  const [logRetentionDays, setLogRetentionDays] = useState(
+    initialData.config.logRetentionDays ?? 15
+  );
 
   // Estado de restauración desde archivo .zip
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
@@ -108,6 +112,7 @@ export function MaintenanceClient({
     setDailyTime(config.dailyTime);
     setDestinationDir(config.destinationDir);
     setRetentionCount(config.retentionCount);
+    setLogRetentionDays(config.logRetentionDays ?? 15);
   }, [config]);
 
   const handleDownloadBackupNow = async () => {
@@ -216,6 +221,7 @@ export function MaintenanceClient({
           dailyTime,
           destinationDir,
           retentionCount: Number(retentionCount) || 10,
+          logRetentionDays: Number(logRetentionDays) || 15,
         }),
       });
       const data = (await res.json()) as MaintenanceStatusResponse & {
@@ -230,8 +236,8 @@ export function MaintenanceClient({
       setFeedback({
         type: 'ok',
         text: enabled
-          ? `Programación automática guardada: respaldo diario a las ${dailyTime} (retención ${retentionCount} copias).`
-          : 'Programación guardada (respaldo automático desactivado).',
+          ? `Programación guardada: backup diario a las ${dailyTime} (retención ${retentionCount} copias, logs ${logRetentionDays} días).`
+          : `Programación guardada (backup automático desactivado, retención de logs ${logRetentionDays} días).`,
       });
     } catch (err) {
       setFeedback({
@@ -334,6 +340,39 @@ export function MaintenanceClient({
       setFeedback({
         type: 'error',
         text: err instanceof Error ? err.message : 'Error al restaurar copia.',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handlePurgeLogsNow = async () => {
+    setBusyAction('purge-logs');
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/ingest/logs/purge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          retentionDays: Number(logRetentionDays) || 15,
+        }),
+      });
+      const data = (await res.json()) as {
+        deletedCount?: number;
+        retentionDays?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || 'No se pudieron purgar los logs.');
+      }
+      setFeedback({
+        type: 'ok',
+        text: `Purga de logs ejecutada (> ${data.retentionDays ?? logRetentionDays} días): ${data.deletedCount ?? 0} registro(s) antiguo(s) eliminado(s).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Error purgando logs.',
       });
     } finally {
       setBusyAction(null);
@@ -570,7 +609,7 @@ export function MaintenanceClient({
               />
             </label>
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Hora diaria (24h)
@@ -586,7 +625,7 @@ export function MaintenanceClient({
 
               <div>
                 <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  Retención (Últimas N copias)
+                  Retención Backups (N copias)
                 </label>
                 <input
                   type="number"
@@ -596,6 +635,25 @@ export function MaintenanceClient({
                   onChange={(e) =>
                     setRetentionCount(
                       Math.max(1, Math.min(100, Number(e.target.value) || 1))
+                    )
+                  }
+                  required
+                  className="w-full rounded-lg border border-slate-700 bg-[#0b0f19] px-3 py-2 text-sm text-slate-100 outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Retención Logs Ingesta (días)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={logRetentionDays}
+                  onChange={(e) =>
+                    setLogRetentionDays(
+                      Math.max(1, Math.min(365, Number(e.target.value) || 15))
                     )
                   }
                   required
@@ -621,18 +679,34 @@ export function MaintenanceClient({
               </p>
             </div>
 
-            <button
-              type="submit"
-              disabled={busyAction !== null}
-              className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
-            >
-              {busyAction === 'save-config' ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4" />
-              )}
-              <span>Guardar Programación</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="submit"
+                disabled={busyAction !== null}
+                className="inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {busyAction === 'save-config' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+                <span>Guardar Programación</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handlePurgeLogsNow()}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-sm font-semibold text-slate-200 transition hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50"
+              >
+                {busyAction === 'purge-logs' ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4 text-amber-400" />
+                )}
+                <span>Purgar logs ahora</span>
+              </button>
+            </div>
           </form>
         </section>
       </div>

@@ -2,6 +2,16 @@ import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 
 /**
+ * Error de conflicto cuando una sesión está sellada o bloqueada por otro RunId.
+ */
+export class SessionLockError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SessionLockError';
+  }
+}
+
+/**
  * Parsea un parámetro de ruta numérico positivo.
  */
 export function parseNumericId(rawId: string): number | null {
@@ -23,6 +33,13 @@ export function apiErrorResponse(error: unknown, fallbackMessage: string) {
     return NextResponse.json(
       { error: `Datos inválidos (${details})` },
       { status: 400 }
+    );
+  }
+
+  if (error instanceof SessionLockError) {
+    return NextResponse.json(
+      { error: error.message, code: 'SESSION_LOCKED' },
+      { status: 409 }
     );
   }
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 
 import { db } from '@/db';
@@ -11,12 +12,14 @@ import {
   type AccountType,
   type TradingEnvironment,
 } from '@/db/schema';
+import { SessionLockError } from './api-utils';
 import {
   listAccountsWithCounts,
   listStrategiesWithVersions,
   type AccountWithCount,
   type StrategyWithVersions,
 } from './catalogs';
+import { recordIngestLog } from './ingest-logs';
 import {
   round2,
   type ParseNt8Result,
@@ -38,6 +41,8 @@ export interface PreviewSessionBatch {
   matchedAccount: AccountWithCount | null;
   matchedStrategy: StrategyWithVersions | null;
   defaultVersionId: number | null;
+  isSessionLocked: boolean;
+  sessionLockReason?: string;
   newCount: number;
   duplicateCount: number;
   newNetPnl: number;
@@ -61,6 +66,7 @@ export interface ImportPreviewResponse {
 }
 
 export interface CommitBatchInput {
+  fileName?: string | null;
   accountName: string;
   strategyCode: string;
   instrument: string;
@@ -106,7 +112,6 @@ export function buildImportPreview(
 
   const existingUids = new Set<string>();
   if (allUids.length > 0) {
-    // Consultar en bloques seguros para SQLite
     const chunkSize = 400;
     for (let i = 0; i < allUids.length; i += chunkSize) {
       const slice = allUids.slice(i, i + chunkSize);
@@ -139,9 +144,40 @@ export function buildImportPreview(
         matchedStrategy?.versions[0] ??
         null;
 
+      // Verificar si la llave (Fecha + Estrategia/Versión + Cuenta + Instrumento + Entorno) ya tiene sesión
+      let isSessionLocked = false;
+      let sessionLockReason: string | undefined;
+      if (matchedAccount && activeVersion) {
+        const existingSess = db
+          .select({
+            id: sessions.id,
+            isSealed: sessions.isSealed,
+            sourceOrigin: sessions.sourceOrigin,
+          })
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.accountId, matchedAccount.id),
+              eq(sessions.strategyVersionId, activeVersion.id),
+              eq(sessions.sessionDate, sess.sessionDate),
+              eq(sessions.instrument, sess.instrument),
+              eq(sessions.environment, sess.inferredEnvironment)
+            )
+          )
+          .get();
+
+        if (existingSess) {
+          isSessionLocked = true;
+          sessionLockReason = `Ya existe una sesión ${
+            existingSess.isSealed ? 'sellada' : 'abierta'
+          } para ${sess.sessionDate} · ${sess.strategyCode} ${
+            activeVersion.versionTag
+          } · ${sess.accountName}. Elimínala en Cargas para re-importar.`;
+        }
+      }
+
       const previewCampaigns: PreviewCampaign[] = sess.campaigns.map((camp) => {
         const isDuplicate = existingUids.has(camp.externalUid);
-        // También evitar duplicados dentro del mismo lote multi-archivo
         if (!isDuplicate) {
           existingUids.add(camp.externalUid);
         }
@@ -173,6 +209,8 @@ export function buildImportPreview(
         matchedAccount,
         matchedStrategy,
         defaultVersionId: activeVersion?.id ?? null,
+        isSessionLocked,
+        sessionLockReason,
         newCount: batchNew.length,
         duplicateCount: batchDup,
         newNetPnl: batchNewNetPnl,
@@ -198,155 +236,215 @@ export function buildImportPreview(
   };
 }
 
+interface CommittedBatchAuditItem {
+  accountName: string;
+  strategyVersion: string;
+  sessionDate: string;
+  firstEntryTime: string;
+  campaignsCount: number;
+  legsCount: number;
+  netPnl: number;
+  sourceRef: string;
+}
+
 export function commitImportedBatches(batches: CommitBatchInput[]) {
-  return db.transaction((tx) => {
-    let insertedCampaigns = 0;
-    let skippedDuplicates = 0;
-    let insertedLegs = 0;
-    let insertedNetPnl = 0;
-    let sessionsCreatedOrUpdated = 0;
+  const firstBatch = batches[0];
+  let activeAuditContext: {
+    accountName: string;
+    strategyVersion: string;
+    sessionDate: string;
+    tradeTime: string;
+    sourceRef: string;
+  } = {
+    accountName: firstBatch?.accountName || 'Desconocida',
+    strategyVersion: firstBatch
+      ? `${firstBatch.strategyCode} ${firstBatch.customVersionTag || ''}`.trim()
+      : 'Desconocida',
+    sessionDate: firstBatch?.sessionDate || '',
+    tradeTime:
+      firstBatch?.campaigns[0]?.entryTime || firstBatch?.sessionDate || '',
+    sourceRef: firstBatch?.fileName || 'CSV_IMPORT',
+  };
 
-    for (const batch of batches) {
-      // 1. Resolver o crear Cuenta
-      let account = tx
-        .select()
-        .from(accounts)
-        .where(
-          and(
-            eq(accounts.traderId, 'default'),
-            eq(accounts.name, batch.accountName)
-          )
-        )
-        .get();
+  try {
+    const auditLogsToRecord: CommittedBatchAuditItem[] = [];
 
-      if (!account) {
-        account = tx
-          .insert(accounts)
-          .values({
-            traderId: 'default',
-            name: batch.accountName,
-            accountType: inferAccountType(batch.accountName),
-            initialBalance: 0,
-            notes: 'Creada automáticamente al importar reporte NT8',
-          })
-          .returning()
-          .get();
-      }
+    const summary = db.transaction((tx) => {
+      let insertedCampaigns = 0;
+      let skippedDuplicates = 0;
+      let insertedLegs = 0;
+      let insertedNetPnl = 0;
+      let sessionsCreatedOrUpdated = 0;
 
-      // 2. Resolver o crear Estrategia y Versión
-      let strategyVersionId = batch.strategyVersionId ?? null;
-
-      let strategy = tx
-        .select()
-        .from(strategies)
-        .where(
-          and(
-            eq(strategies.traderId, 'default'),
-            eq(strategies.codeName, batch.strategyCode)
-          )
-        )
-        .get();
-
-      if (!strategy) {
-        strategy = tx
-          .insert(strategies)
-          .values({
-            traderId: 'default',
-            codeName: batch.strategyCode,
-            displayName: batch.strategyCode,
-            description: 'Creada automáticamente al importar reporte NT8',
-          })
-          .returning()
-          .get();
-      }
-
-      if (strategyVersionId) {
-        const validVer = tx
-          .select()
-          .from(strategyVersions)
-          .where(
-            and(
-              eq(strategyVersions.id, strategyVersionId),
-              eq(strategyVersions.strategyId, strategy.id)
-            )
-          )
-          .get();
-        if (!validVer) {
-          strategyVersionId = null;
+      for (const batch of batches) {
+        if (batch.campaigns.length === 0) {
+          throw new SessionLockError(
+            `El lote ${batch.sessionDate} · ${batch.strategyCode} (${batch.accountName}) no contiene campañas válidas para importar.`
+          );
         }
-      }
 
-      if (!strategyVersionId) {
-        const tag = (batch.customVersionTag || '').trim() || 'v1.0';
-        let ver = tx
+        const batchRunId = `csv_${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
+
+        // 1. Resolver o crear Cuenta
+        let account = tx
           .select()
-          .from(strategyVersions)
+          .from(accounts)
           .where(
             and(
-              eq(strategyVersions.strategyId, strategy.id),
-              eq(strategyVersions.versionTag, tag)
+              eq(accounts.traderId, 'default'),
+              eq(accounts.name, batch.accountName)
             )
           )
           .get();
 
-        if (!ver) {
-          const existingVersions = tx
-            .select({ id: strategyVersions.id })
-            .from(strategyVersions)
-            .where(eq(strategyVersions.strategyId, strategy.id))
-            .all();
-
-          ver = tx
-            .insert(strategyVersions)
+        if (!account) {
+          account = tx
+            .insert(accounts)
             .values({
-              strategyId: strategy.id,
-              versionTag: tag,
-              isActive: existingVersions.length === 0,
-              changelog: 'Versión creada al importar reporte NT8',
+              traderId: 'default',
+              name: batch.accountName,
+              accountType: inferAccountType(batch.accountName),
+              initialBalance: 0,
+              notes: 'Creada automáticamente al importar reporte NT8',
             })
             .returning()
             .get();
         }
-        strategyVersionId = ver.id;
-      }
 
-      // 3. Filtrar campañas nuevas dentro de la transacción (idempotencia estricta)
-      const candidates: ParsedNt8Campaign[] = [];
-      for (const camp of batch.campaigns) {
-        const exists = tx
-          .select({ id: campaigns.id })
-          .from(campaigns)
-          .where(eq(campaigns.externalUid, camp.externalUid))
+        // 2. Resolver o crear Estrategia y Versión
+        let strategyVersionId = batch.strategyVersionId ?? null;
+
+        let strategy = tx
+          .select()
+          .from(strategies)
+          .where(
+            and(
+              eq(strategies.traderId, 'default'),
+              eq(strategies.codeName, batch.strategyCode)
+            )
+          )
           .get();
 
-        if (exists) {
-          skippedDuplicates += 1;
-        } else {
-          candidates.push(camp);
+        if (!strategy) {
+          strategy = tx
+            .insert(strategies)
+            .values({
+              traderId: 'default',
+              codeName: batch.strategyCode,
+              displayName: batch.strategyCode,
+              description: 'Creada automáticamente al importar reporte NT8',
+            })
+            .returning()
+            .get();
         }
-      }
 
-      if (candidates.length === 0) {
-        continue;
-      }
+        let resolvedVersionTag = (batch.customVersionTag || '').trim() || 'v1.0';
+        if (strategyVersionId) {
+          const validVer = tx
+            .select()
+            .from(strategyVersions)
+            .where(
+              and(
+                eq(strategyVersions.id, strategyVersionId),
+                eq(strategyVersions.strategyId, strategy.id)
+              )
+            )
+            .get();
+          if (!validVer) {
+            strategyVersionId = null;
+          } else {
+            resolvedVersionTag = validVer.versionTag;
+          }
+        }
 
-      // 4. Buscar o crear Sesión
-      let session = tx
-        .select()
-        .from(sessions)
-        .where(
-          and(
-            eq(sessions.accountId, account.id),
-            eq(sessions.strategyVersionId, strategyVersionId),
-            eq(sessions.sessionDate, batch.sessionDate),
-            eq(sessions.instrument, batch.instrument),
-            eq(sessions.environment, batch.environment)
+        if (!strategyVersionId) {
+          let ver = tx
+            .select()
+            .from(strategyVersions)
+            .where(
+              and(
+                eq(strategyVersions.strategyId, strategy.id),
+                eq(strategyVersions.versionTag, resolvedVersionTag)
+              )
+            )
+            .get();
+
+          if (!ver) {
+            const existingVersions = tx
+              .select({ id: strategyVersions.id })
+              .from(strategyVersions)
+              .where(eq(strategyVersions.strategyId, strategy.id))
+              .all();
+
+            ver = tx
+              .insert(strategyVersions)
+              .values({
+                strategyId: strategy.id,
+                versionTag: resolvedVersionTag,
+                isActive: existingVersions.length === 0,
+                changelog: 'Versión creada al importar reporte NT8',
+              })
+              .returning()
+              .get();
+          }
+          strategyVersionId = ver.id;
+          resolvedVersionTag = ver.versionTag;
+        }
+
+        activeAuditContext = {
+          accountName: account.name,
+          strategyVersion: `${strategy.codeName} ${resolvedVersionTag}`,
+          sessionDate: batch.sessionDate,
+          tradeTime: batch.campaigns[0]?.entryTime || batch.sessionDate,
+          sourceRef: batch.fileName || batchRunId,
+        };
+
+        // 3. Regla estricta de Candado: si YA existe una sesión para esa llave, rechazar 100%
+        const existingSession = tx
+          .select()
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.accountId, account.id),
+              eq(sessions.strategyVersionId, strategyVersionId),
+              eq(sessions.sessionDate, batch.sessionDate),
+              eq(sessions.instrument, batch.instrument),
+              eq(sessions.environment, batch.environment)
+            )
           )
-        )
-        .get();
+          .get();
 
-      if (!session) {
-        session = tx
+        if (existingSession) {
+          throw new SessionLockError(
+            `Sesión bloqueada (${batch.sessionDate} · ${strategy.codeName} ${resolvedVersionTag} · ${account.name}): ya existe una sesión ${
+              existingSession.isSealed ? 'sellada' : 'abierta'
+            } (${existingSession.sourceOrigin || 'existente'}). Elimina la sesión en Cargas antes de volver a importar ese día.`
+          );
+        }
+
+        // 4. Verificar si alguna campaña del archivo ya existe en BD (rechazo estricto para CSV)
+        const uids = batch.campaigns.map((c) => c.externalUid);
+        const existingCampUids = new Set<string>();
+        if (uids.length > 0) {
+          const foundCamps = tx
+            .select({ externalUid: campaigns.externalUid })
+            .from(campaigns)
+            .where(inArray(campaigns.externalUid, uids))
+            .all();
+          for (const row of foundCamps) {
+            existingCampUids.add(row.externalUid);
+          }
+        }
+
+        if (existingCampUids.size > 0) {
+          skippedDuplicates += existingCampUids.size;
+          throw new SessionLockError(
+            `Archivo rechazado por duplicidad (${batch.sessionDate} · ${strategy.codeName} ${resolvedVersionTag} · ${account.name}): ${existingCampUids.size} campaña(s) ya existen en la base de datos.`
+          );
+        }
+
+        // 5. Crear Sesión nueva sellada (CSV_IMPORT)
+        const session = tx
           .insert(sessions)
           .values({
             accountId: account.id,
@@ -355,77 +453,125 @@ export function commitImportedBatches(batches: CommitBatchInput[]) {
             instrument: batch.instrument,
             environment: batch.environment,
             isZeroTradeDay: false,
-            notes: batch.sessionNotes || null,
+            runId: batchRunId,
+            isSealed: true,
+            sourceOrigin: 'CSV_IMPORT',
+            notes:
+              batch.sessionNotes?.trim() ||
+              (batch.fileName ? `Archivo: ${batch.fileName}` : null),
           })
           .returning()
           .get();
-      } else if (session.isZeroTradeDay) {
-        // Si estaba marcada como $0.00 y ahora llegan trades, se normaliza
-        session = tx
-          .update(sessions)
-          .set({ isZeroTradeDay: false })
-          .where(eq(sessions.id, session.id))
-          .returning()
-          .get();
-      }
-      sessionsCreatedOrUpdated += 1;
+        sessionsCreatedOrUpdated += 1;
 
-      // 5. Insertar Campañas y Patas
-      for (const camp of candidates) {
-        const createdCamp = tx
-          .insert(campaigns)
-          .values({
-            sessionId: session.id,
-            externalUid: camp.externalUid,
-            setupName: camp.setupName,
-            direction: camp.direction,
-            entryTime: camp.entryTime,
-            exitTime: camp.exitTime,
-            totalQty: camp.totalQty,
-            grossPnl: camp.grossPnl,
-            commission: camp.commission,
-            netPnl: camp.netPnl,
-            maeMax: camp.maeMax,
-            mfeMax: camp.mfeMax,
-          })
-          .returning()
-          .get();
+        // 6. Insertar Campañas y Patas del lote completo
+        let batchLegs = 0;
+        let batchNet = 0;
 
-        if (camp.legs.length > 0) {
-          tx.insert(tradeLegs)
-            .values(
-              camp.legs.map((leg) => ({
-                campaignId: createdCamp.id,
-                externalUid: leg.externalUid,
-                entryName: leg.entryName,
-                exitName: leg.exitName,
-                qty: leg.qty,
-                entryPrice: leg.entryPrice,
-                exitPrice: leg.exitPrice,
-                entryTime: leg.entryTime,
-                exitTime: leg.exitTime,
-                netPnl: leg.netPnl,
-                commission: leg.commission,
-                bars: leg.bars,
-                mae: leg.mae,
-                mfe: leg.mfe,
-              }))
-            )
-            .run();
-          insertedLegs += camp.legs.length;
+        for (const camp of batch.campaigns) {
+          const createdCamp = tx
+            .insert(campaigns)
+            .values({
+              sessionId: session.id,
+              externalUid: camp.externalUid,
+              setupName: camp.setupName,
+              direction: camp.direction,
+              entryTime: camp.entryTime,
+              exitTime: camp.exitTime,
+              totalQty: camp.totalQty,
+              grossPnl: camp.grossPnl,
+              commission: camp.commission,
+              netPnl: camp.netPnl,
+              maeMax: camp.maeMax,
+              mfeMax: camp.mfeMax,
+            })
+            .returning()
+            .get();
+
+          if (camp.legs.length > 0) {
+            tx.insert(tradeLegs)
+              .values(
+                camp.legs.map((leg) => ({
+                  campaignId: createdCamp.id,
+                  externalUid: leg.externalUid,
+                  entryName: leg.entryName,
+                  exitName: leg.exitName,
+                  qty: leg.qty,
+                  entryPrice: leg.entryPrice,
+                  exitPrice: leg.exitPrice,
+                  entryTime: leg.entryTime,
+                  exitTime: leg.exitTime,
+                  netPnl: leg.netPnl,
+                  commission: leg.commission,
+                  bars: leg.bars,
+                  mae: leg.mae,
+                  mfe: leg.mfe,
+                }))
+              )
+              .run();
+            insertedLegs += camp.legs.length;
+            batchLegs += camp.legs.length;
+          }
+
+          insertedCampaigns += 1;
+          insertedNetPnl = round2(insertedNetPnl + camp.netPnl);
+          batchNet = round2(batchNet + camp.netPnl);
         }
 
-        insertedCampaigns += 1;
-        insertedNetPnl = round2(insertedNetPnl + camp.netPnl);
+        auditLogsToRecord.push({
+          accountName: account.name,
+          strategyVersion: `${strategy.codeName} ${resolvedVersionTag}`,
+          sessionDate: batch.sessionDate,
+          firstEntryTime: batch.campaigns[0]?.entryTime || batch.sessionDate,
+          campaignsCount: batch.campaigns.length,
+          legsCount: batchLegs,
+          netPnl: batchNet,
+          sourceRef: batch.fileName || batchRunId,
+        });
       }
+
+      return {
+        insertedCampaigns,
+        insertedLegs,
+        skippedDuplicates,
+        insertedNetPnl,
+        sessionsCreatedOrUpdated,
+      };
+    });
+
+    for (const item of auditLogsToRecord) {
+      const pnlFmt = `${item.netPnl >= 0 ? '+' : '-'}$${Math.abs(
+        item.netPnl
+      ).toFixed(2)}`;
+      recordIngestLog({
+        tradeTime: item.firstEntryTime,
+        sessionDate: item.sessionDate,
+        strategyVersion: item.strategyVersion,
+        accountName: item.accountName,
+        origin: 'CSV_IMPORT',
+        status: 'CARGADO',
+        description: `Aceptado · ${item.campaignsCount} campaña(s) (${item.legsCount} patas)`,
+        sourceRef: item.sourceRef,
+        summaryText: `CSV · ${pnlFmt}`,
+      });
     }
 
-    return {
-      insertedCampaigns,
-      insertedLegs,
-      skippedDuplicates,
-      insertedNetPnl,
-      sessionsCreatedOrUpdated,
-    };
-  });
+    return summary;
+  } catch (error) {
+    const errorMsg =
+      error instanceof Error
+        ? error.message
+        : 'Error confirmando la importación CSV/Excel.';
+    recordIngestLog({
+      tradeTime: activeAuditContext.tradeTime,
+      sessionDate: activeAuditContext.sessionDate || null,
+      strategyVersion: activeAuditContext.strategyVersion,
+      accountName: activeAuditContext.accountName,
+      origin: 'CSV_IMPORT',
+      status: 'FAIL',
+      description: errorMsg,
+      sourceRef: activeAuditContext.sourceRef,
+    });
+    throw error;
+  }
 }

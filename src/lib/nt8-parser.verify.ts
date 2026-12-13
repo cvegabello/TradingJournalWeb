@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
-import { eq, like } from 'drizzle-orm';
+import { eq, like, or } from 'drizzle-orm';
 
 import { db } from '@/db';
-import { accounts, sessions, strategies } from '@/db/schema';
+import { accounts, ingestLogs, sessions, strategies } from '@/db/schema';
+import { SessionLockError } from './api-utils';
 import { buildImportPreview, commitImportedBatches } from './import-service';
 import {
   deriveSetupName,
@@ -125,58 +126,79 @@ async function main() {
   assert.equal(camp.mfeMax, 26.25);
   console.log('✓ Agrupación multi-pata _C1/_C2 en XLSX con OADate');
 
-  // 6. Idempotencia end-to-end en SQLite (commit x2)
-  const preview1 = buildImportPreview([xlsxResult]);
-  assert.equal(preview1.summary.newCampaigns, 1);
-  assert.equal(preview1.summary.duplicateCampaigns, 0);
+  const cleanupTestRows = () => {
+    db.transaction((tx) => {
+      const testAcc = tx
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(eq(accounts.name, '__TestVerifyAccount'))
+        .get();
+      if (testAcc) {
+        tx.delete(sessions).where(eq(sessions.accountId, testAcc.id)).run();
+        tx.delete(accounts).where(eq(accounts.id, testAcc.id)).run();
+      }
+      tx.delete(strategies)
+        .where(like(strategies.codeName, '__TestVerifyStrategy%'))
+        .run();
+      tx.delete(ingestLogs)
+        .where(
+          or(
+            eq(ingestLogs.accountName, '__TestVerifyAccount'),
+            like(ingestLogs.strategyVersion, '__TestVerifyStrategy%')
+          )!
+        )
+        .run();
+    });
+  };
 
-  const commit1 = commitImportedBatches(
-    preview1.batches.map((b) => ({
-      accountName: b.accountName,
-      strategyCode: b.strategyCode,
-      instrument: b.instrument,
-      sessionDate: b.sessionDate,
-      environment: b.inferredEnvironment,
-      campaigns: b.campaigns,
-    }))
-  );
-  assert.equal(commit1.insertedCampaigns, 1);
-  assert.equal(commit1.insertedLegs, 2);
-  assert.equal(commit1.skippedDuplicates, 0);
+  cleanupTestRows();
 
-  const preview2 = buildImportPreview([xlsxResult]);
-  assert.equal(preview2.summary.newCampaigns, 0);
-  assert.equal(preview2.summary.duplicateCampaigns, 1);
+  try {
+    // 6. Candado de sesión e idempotencia end-to-end en SQLite (commit x2)
+    const preview1 = buildImportPreview([xlsxResult]);
+    assert.equal(preview1.summary.newCampaigns, 1);
+    assert.equal(preview1.summary.duplicateCampaigns, 0);
+    assert.equal(preview1.batches[0]?.isSessionLocked, false);
 
-  const commit2 = commitImportedBatches(
-    preview2.batches.map((b) => ({
-      accountName: b.accountName,
-      strategyCode: b.strategyCode,
-      instrument: b.instrument,
-      sessionDate: b.sessionDate,
-      environment: b.inferredEnvironment,
-      campaigns: b.campaigns,
-    }))
-  );
-  assert.equal(commit2.insertedCampaigns, 0);
-  assert.equal(commit2.skippedDuplicates, 1);
-  console.log('✓ Re-importación idempotente sin duplicados verificada');
+    const commit1 = commitImportedBatches(
+      preview1.batches.map((b) => ({
+        fileName: b.fileName,
+        accountName: b.accountName,
+        strategyCode: b.strategyCode,
+        instrument: b.instrument,
+        sessionDate: b.sessionDate,
+        environment: b.inferredEnvironment,
+        campaigns: b.campaigns,
+      }))
+    );
+    assert.equal(commit1.insertedCampaigns, 1);
+    assert.equal(commit1.insertedLegs, 2);
+    assert.equal(commit1.skippedDuplicates, 0);
 
-  // Limpieza de datos temporales de verificación
-  db.transaction((tx) => {
-    const testAcc = tx
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(eq(accounts.name, '__TestVerifyAccount'))
-      .get();
-    if (testAcc) {
-      tx.delete(sessions).where(eq(sessions.accountId, testAcc.id)).run();
-      tx.delete(accounts).where(eq(accounts.id, testAcc.id)).run();
-    }
-    tx.delete(strategies)
-      .where(like(strategies.codeName, '__TestVerifyStrategy%'))
-      .run();
-  });
+    const preview2 = buildImportPreview([xlsxResult]);
+    assert.equal(preview2.summary.newCampaigns, 0);
+    assert.equal(preview2.summary.duplicateCampaigns, 1);
+    assert.equal(preview2.batches[0]?.isSessionLocked, true);
+
+    assert.throws(
+      () =>
+        commitImportedBatches(
+          preview2.batches.map((b) => ({
+            fileName: b.fileName,
+            accountName: b.accountName,
+            strategyCode: b.strategyCode,
+            instrument: b.instrument,
+            sessionDate: b.sessionDate,
+            environment: b.inferredEnvironment,
+            campaigns: b.campaigns,
+          }))
+        ),
+      SessionLockError
+    );
+    console.log('✓ Re-importación duplicada bloqueada por candado de sesión (409)');
+  } finally {
+    cleanupTestRows();
+  }
 
   console.log('Todas las verificaciones de Fase 3 pasaron correctamente.');
 }

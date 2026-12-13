@@ -1,10 +1,12 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
   BarChart3,
+  ScrollText,
   Settings,
   ShieldCheck,
   UploadCloud,
@@ -13,12 +15,42 @@ import {
 const NAV_ITEMS = [
   { href: '/', label: 'Dashboard y Cubo', icon: BarChart3 },
   { href: '/importar', label: 'Carga NT8', icon: UploadCloud },
+  { href: '/logs-ingesta', label: 'Logs de Ingesta', icon: ScrollText },
   { href: '/configuracion', label: 'Catálogos', icon: Settings },
   { href: '/mantenimiento', label: 'Mantenimiento', icon: ShieldCheck },
 ];
 
 export function Navbar() {
   const pathname = usePathname();
+  const [recentFailures24h, setRecentFailures24h] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    const loadFailuresSummary = async () => {
+      try {
+        const res = await fetch('/api/ingest/logs?summaryOnly=1', {
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { recentFailures24h?: number };
+        if (active && typeof data.recentFailures24h === 'number') {
+          setRecentFailures24h(data.recentFailures24h);
+        }
+      } catch {
+        // Silenciar errores transitorios de polling en barra superior
+      }
+    };
+
+    void loadFailuresSummary();
+    const timer = setInterval(() => {
+      void loadFailuresSummary();
+    }, 60_000);
+
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [pathname]);
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-800/80 bg-[#0b111e]/95 backdrop-blur-md">
@@ -58,6 +90,14 @@ export function Navbar() {
                 >
                   <Icon className="h-4 w-4" />
                   <span>{item.label}</span>
+                  {item.href === '/logs-ingesta' && recentFailures24h > 0 && (
+                    <span
+                      className="rounded-full bg-rose-500/20 px-1.5 py-0.5 text-[11px] font-bold leading-none text-rose-300 ring-1 ring-rose-500/40"
+                      title={`${recentFailures24h} fallo(s) de ingesta en las últimas 24 h`}
+                    >
+                      {recentFailures24h}
+                    </span>
+                  )}
                 </Link>
               );
             })}

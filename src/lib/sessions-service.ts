@@ -11,6 +11,7 @@ import {
   strategyVersions,
   tradeLegs,
   type AccountType,
+  type SourceOrigin,
   type TradingEnvironment,
 } from '@/db/schema';
 import { round2 } from './nt8-parser';
@@ -23,6 +24,9 @@ export interface LoadedSessionSummary {
   instrument: string;
   environment: TradingEnvironment;
   isZeroTradeDay: boolean;
+  isSealed: boolean;
+  sourceOrigin: SourceOrigin | null;
+  runId: string | null;
   notes: string | null;
   accountId: number;
   accountName: string;
@@ -47,6 +51,9 @@ export function listLoadedSessions(): LoadedSessionSummary[] {
       instrument: sessions.instrument,
       environment: sessions.environment,
       isZeroTradeDay: sessions.isZeroTradeDay,
+      isSealed: sessions.isSealed,
+      sourceOrigin: sessions.sourceOrigin,
+      runId: sessions.runId,
       notes: sessions.notes,
       accountId: accounts.id,
       accountName: accounts.name,

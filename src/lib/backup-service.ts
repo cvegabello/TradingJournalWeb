@@ -26,6 +26,7 @@ export interface BackupConfig {
   dailyTime: string; // Formato HH:mm (24h)
   destinationDir: string; // Vacío => usa <DATA_DIR>/backups
   retentionCount: number; // Últimas N copias a conservar
+  logRetentionDays: number; // Días de retención de ingest_logs (default 15)
   lastAutoBackupDate?: string; // Lock diario YYYY-MM-DD
   lastBackupAt?: string;
   lastBackupStatus?: 'ok' | 'error';
@@ -64,6 +65,7 @@ export const BackupConfigInputSchema = z.object({
     .regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'La hora debe tener formato HH:mm (00:00 - 23:59).'),
   destinationDir: z.string().trim().max(500).default(''),
   retentionCount: z.number().int().min(1).max(100),
+  logRetentionDays: z.number().int().min(1).max(365).optional(),
 });
 
 const DEFAULT_CONFIG: BackupConfig = {
@@ -71,6 +73,7 @@ const DEFAULT_CONFIG: BackupConfig = {
   dailyTime: '20:30',
   destinationDir: '',
   retentionCount: 10,
+  logRetentionDays: 15,
 };
 
 function formatFileTimestamp(date = new Date()): string {
@@ -113,6 +116,11 @@ export function getBackupConfig(): BackupConfig {
         typeof parsed.retentionCount === 'number' && parsed.retentionCount >= 1
           ? Math.min(100, Math.round(parsed.retentionCount))
           : DEFAULT_CONFIG.retentionCount,
+      logRetentionDays:
+        typeof parsed.logRetentionDays === 'number' &&
+        parsed.logRetentionDays >= 1
+          ? Math.min(365, Math.round(parsed.logRetentionDays))
+          : DEFAULT_CONFIG.logRetentionDays,
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -169,6 +177,8 @@ export function saveBackupConfig(input: unknown): BackupConfig {
     dailyTime: validated.dailyTime,
     destinationDir: validated.destinationDir,
     retentionCount: validated.retentionCount,
+    logRetentionDays:
+      validated.logRetentionDays ?? current.logRetentionDays ?? 15,
   };
   writeBackupConfig(next);
   return next;

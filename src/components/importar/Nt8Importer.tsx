@@ -233,6 +233,7 @@ export function Nt8Importer({
         .map((b) => {
           const ov = overrides[b.groupKey];
           return {
+            fileName: b.fileName,
             accountName: b.accountName,
             strategyCode: b.strategyCode,
             instrument: b.instrument,
@@ -618,6 +619,11 @@ export function Nt8Importer({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs">
+                        {batch.isSessionLocked && (
+                          <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 font-medium text-amber-300 ring-1 ring-amber-500/35">
+                            Sesión bloqueada
+                          </span>
+                        )}
                         <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                           {batch.newCount} nuevas
                         </span>
@@ -628,6 +634,12 @@ export function Nt8Importer({
                         )}
                       </div>
                     </div>
+
+                    {batch.isSessionLocked && batch.sessionLockReason && (
+                      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                        {batch.sessionLockReason}
+                      </div>
+                    )}
 
                     <div className="grid gap-3 sm:grid-cols-3">
                       <div>

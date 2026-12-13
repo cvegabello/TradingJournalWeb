@@ -16,6 +16,12 @@ export type TradingEnvironment = (typeof ENVIRONMENTS)[number];
 export const DIRECTIONS = ['LONG', 'SHORT'] as const;
 export type TradeDirection = (typeof DIRECTIONS)[number];
 
+export const SOURCE_ORIGINS = ['NT8_HTTP', 'NT8_INBOX', 'CSV_IMPORT'] as const;
+export type SourceOrigin = (typeof SOURCE_ORIGINS)[number];
+
+export const INGEST_LOG_STATUSES = ['CARGADO', 'FAIL'] as const;
+export type IngestLogStatus = (typeof INGEST_LOG_STATUSES)[number];
+
 export const accounts = sqliteTable(
   'accounts',
   {
@@ -86,6 +92,9 @@ export const sessions = sqliteTable('sessions', {
   isZeroTradeDay: integer('is_zero_trade_day', { mode: 'boolean' })
     .notNull()
     .default(false),
+  runId: text('run_id'),
+  isSealed: integer('is_sealed', { mode: 'boolean' }).notNull().default(false),
+  sourceOrigin: text('source_origin').$type<SourceOrigin>(),
   notes: text('notes'),
   createdAt: text('created_at')
     .notNull()
@@ -156,4 +165,18 @@ export const attachments = sqliteTable('attachments', {
   createdAt: text('created_at')
     .notNull()
     .default(sql`(CURRENT_TIMESTAMP)`),
+});
+
+export const ingestLogs = sqliteTable('ingest_logs', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  loadedAt: text('loaded_at').notNull(),
+  tradeTime: text('trade_time').notNull(),
+  sessionDate: text('session_date'),
+  strategyVersion: text('strategy_version').notNull(),
+  accountName: text('account_name').notNull(),
+  origin: text('origin').$type<SourceOrigin>().notNull(),
+  status: text('status').$type<IngestLogStatus>().notNull(),
+  description: text('description').notNull(),
+  sourceRef: text('source_ref'),
+  summaryText: text('summary_text'),
 });

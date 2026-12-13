@@ -566,8 +566,43 @@ export function LoadedSessionsPanel({
                     >
                       {formatMoney(s.netPnl, true)}
                     </td>
-                    <td className="max-w-xs truncate px-3 py-3 text-[11px] text-slate-400">
-                      {s.notes || '—'}
+                    <td className="max-w-xs px-3 py-3 text-[11px] text-slate-400">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {s.sourceOrigin && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              s.sourceOrigin === 'NT8_HTTP'
+                                ? 'bg-emerald-500/15 text-emerald-300'
+                                : s.sourceOrigin === 'NT8_INBOX'
+                                  ? 'bg-sky-500/15 text-sky-300'
+                                  : 'bg-slate-700/70 text-slate-300'
+                            }`}
+                          >
+                            {s.sourceOrigin === 'NT8_HTTP'
+                              ? 'NT8 HTTP'
+                              : s.sourceOrigin === 'NT8_INBOX'
+                                ? 'NT8 Inbox'
+                                : 'CSV'}
+                          </span>
+                        )}
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                            s.isSealed
+                              ? 'bg-slate-800 text-slate-400'
+                              : 'bg-amber-500/15 text-amber-300'
+                          }`}
+                          title={
+                            s.runId
+                              ? `RunId: ${s.runId}`
+                              : undefined
+                          }
+                        >
+                          {s.isSealed ? 'Sellada' : 'Abierta'}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate" title={s.notes ?? ''}>
+                        {s.notes || '—'}
+                      </div>
                     </td>
                     <td className="px-3 py-3 text-right">
                       <button

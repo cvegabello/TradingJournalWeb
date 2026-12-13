@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import type { TradeDirection } from '@/db/schema';
 import { queryAnalyticsDashboard, type AnalyticsFilters } from '@/lib/analytics';
 import { apiErrorResponse } from '@/lib/api-utils';
+import { maybeAutoPurgeIngestLogs } from '@/lib/ingest-logs';
 
 function optionalInt(raw: string | null): number | undefined {
   if (!raw || raw.trim() === '') return undefined;
@@ -12,6 +13,7 @@ function optionalInt(raw: string | null): number | undefined {
 
 export async function GET(request: Request) {
   try {
+    maybeAutoPurgeIngestLogs();
     const { searchParams } = new URL(request.url);
     const directionRaw = searchParams.get('direction');
     const direction: TradeDirection | undefined =
