@@ -23,6 +23,7 @@ import {
 import {
   ingestTelemetryPayload,
   processInboxDirectory,
+  syncInboxOnStartup,
 } from './telemetry-ingest';
 
 function buildPayload(opts: {
@@ -168,6 +169,23 @@ async function main() {
   const inboxSummary = processInboxDirectory();
   assert.ok(inboxSummary.processed >= 1);
   assert.ok(inboxSummary.failed >= 1);
+  assert.equal(
+    fs.existsSync(path.join(inboxDir, validName)),
+    false,
+    'El .json aceptado debe eliminarse de inbox/'
+  );
+  assert.equal(
+    fs.existsSync(path.join(getInboxProcessedDir(), validName)),
+    false,
+    'El .json aceptado no debe acumularse en inbox/processed/'
+  );
+  const failedFilesMatched = fs
+    .readdirSync(getInboxFailedDir())
+    .filter((f) => f.startsWith(`__verify_bad_${tag}`));
+  assert.ok(
+    failedFilesMatched.length >= 2,
+    'El .json fallido y su .error.txt deben quedar en inbox/failed/'
+  );
   const badLog = db
     .select()
     .from(ingestLogs)
@@ -176,7 +194,12 @@ async function main() {
   assert.ok(badLog, 'Debe existir fila FAIL en ingestLogs referenciando inbox/failed/');
   assert.equal(badLog.status, 'FAIL');
   assert.equal(badLog.origin, 'NT8_INBOX');
-  console.log('✓ Procesador de carpeta inbox/ (processed/ y failed/) + ingestLogs verificados');
+  assert.equal(
+    syncInboxOnStartup(),
+    null,
+    'Si no quedan .json pendientes en inbox/, syncInboxOnStartup no hace nada'
+  );
+  console.log('✓ Procesador inbox/ (eliminación en éxito, failed/ + ingestLogs en error) verificado');
 
   // 3. Caso 1 requerido: Misma llave + mismo runId (Trade 1 -> Trade 2 -> sealSession -> Trade 3 rechazado)
   const runIdA = `runA_${tag}`;

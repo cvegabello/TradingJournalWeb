@@ -214,7 +214,7 @@ export function MediaGallery({
       </div>
 
       {attachments.length > 0 && (
-        <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
           {attachments.map((att) => (
             <div
               key={att.id}
@@ -224,7 +224,7 @@ export function MediaGallery({
                 src={att.url}
                 alt={att.originalName}
                 onClick={() => updateLightbox(att)}
-                className="h-40 w-full cursor-zoom-in object-cover transition group-hover:opacity-90"
+                className="h-52 w-full cursor-zoom-in object-cover transition group-hover:opacity-90"
               />
               <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] text-slate-400">
                 <span className="truncate">{att.originalName}</span>

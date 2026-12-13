@@ -26,7 +26,6 @@ import {
   ensureDataDirectories,
   getInboxDir,
   getInboxFailedDir,
-  getInboxProcessedDir,
 } from './storage';
 
 const telemetryLegSchema = z.object({
@@ -595,13 +594,13 @@ function moveFileSafe(sourcePath: string, targetDir: string, fileName: string): 
 }
 
 /**
- * Procesa todos los archivos .json colocados en <DATA_DIR>/inbox/,
- * moviéndolos a inbox/processed/ o inbox/failed/ y registrando siempre en ingest_logs.
+ * Procesa todos los archivos .json colocados en <DATA_DIR>/inbox/:
+ * - Elimina el .json si fue aceptado (evitando acumular duplicados locales).
+ * - Mueve los inválidos/rechazados a inbox/failed/ con su .error.txt y fila FAIL en ingest_logs.
  */
 export function processInboxDirectory(): InboxProcessSummary {
   ensureDataDirectories();
   const inboxDir = getInboxDir();
-  const processedDir = getInboxProcessedDir();
   const failedDir = getInboxFailedDir();
 
   const files = listPendingInboxFiles();
@@ -621,7 +620,9 @@ export function processInboxDirectory(): InboxProcessSummary {
         sourceRef: fileName,
         skipErrorLog: true,
       });
-      moveFileSafe(fullPath, processedDir, fileName);
+      if (fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+      }
       processed += 1;
       details.push({
         fileName,
@@ -666,4 +667,20 @@ export function processInboxDirectory(): InboxProcessSummary {
     failed,
     details,
   };
+}
+
+/**
+ * Sincroniza los archivos pendientes de inbox/ una sola vez al arrancar el servidor.
+ * Si no hay archivos .json pendientes, retorna null sin realizar trabajo extra.
+ */
+export function syncInboxOnStartup(): InboxProcessSummary | null {
+  const pending = listPendingInboxFiles();
+  if (pending.length === 0) {
+    return null;
+  }
+  const summary = processInboxDirectory();
+  console.log(
+    `[StartupInbox] ${summary.pendingFound} archivo(s) encontrado(s) en inbox/: ${summary.processed} procesado(s), ${summary.failed} fallido(s).`
+  );
+  return summary;
 }

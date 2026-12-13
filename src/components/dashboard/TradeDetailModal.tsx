@@ -3,8 +3,10 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import {
   Check,
+  Copy,
   FileText,
   Layers,
+  Loader2,
   Plus,
   Save,
   Tag,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 
 import type { TradeDirection, TradingEnvironment } from '@/db/schema';
+import { copyOrDownloadFichaHd } from '@/lib/ficha-hd-canvas';
 import { MediaGallery, type AttachmentItem } from './MediaGallery';
 
 interface CampaignLegDetail {
@@ -94,7 +97,7 @@ function HighlightedNt8Log({ logText }: { logText: string }) {
   const lines = logText.split(/\r?\n/);
 
   return (
-    <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-800 bg-[#090d16] p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+    <div className="max-h-[420px] overflow-y-auto rounded-lg border border-slate-800 bg-[#090d16] p-4 font-mono text-xs sm:text-[13px] leading-relaxed text-slate-300">
       {lines.map((line, lineIdx) => {
         const parts = line.split(HIGHLIGHT_REGEX);
         return (
@@ -136,6 +139,8 @@ export function TradeDetailModal({
   const [logMode, setLogMode] = useState<'formatted' | 'edit'>('formatted');
 
   const [isSaving, setIsSaving] = useState(false);
+  const [isGeneratingFicha, setIsGeneratingFicha] = useState(false);
+  const [fichaCopied, setFichaCopied] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
@@ -230,6 +235,59 @@ export function TradeDetailModal({
     }
   }
 
+  async function handleCopyFichaHd() {
+    if (!detail) return;
+    setIsGeneratingFicha(true);
+    setError(null);
+    setSaveFeedback(null);
+    setFichaCopied(false);
+
+    try {
+      const outcome = await copyOrDownloadFichaHd({
+        campaignId: detail.id,
+        externalUid: detail.externalUid,
+        setupName: detail.setupName,
+        direction: detail.direction,
+        entryTime: detail.entryTime,
+        exitTime: detail.exitTime,
+        totalQty: detail.totalQty,
+        commission: detail.commission,
+        netPnl: detail.netPnl,
+        maeMax: detail.maeMax,
+        mfeMax: detail.mfeMax,
+        accountName: detail.accountName,
+        environment: detail.environment,
+        strategyCode: detail.strategyCode,
+        versionTag: detail.versionTag,
+        instrument: detail.instrument,
+        tags,
+        telemetry: detail.telemetry,
+        legs: detail.legs,
+        attachments: detail.attachments,
+        rawLog,
+        traderNotes,
+      });
+
+      if (outcome === 'copied') {
+        setFichaCopied(true);
+        setSaveFeedback('¡Ficha HD copiada! Pega con Ctrl+V');
+        setTimeout(() => setFichaCopied(false), 3500);
+      } else {
+        setSaveFeedback(
+          'Portapapeles bloqueado: Ficha HD descargada como archivo PNG.'
+        );
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Error generando la imagen PNG de Ficha HD.'
+      );
+    } finally {
+      setIsGeneratingFicha(false);
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
@@ -237,17 +295,17 @@ export function TradeDetailModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0f1624] shadow-2xl">
+      <div className="flex max-h-[92vh] w-[92vw] max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-[#0f1624] shadow-2xl">
         {/* Cabecera */}
-        <div className="flex items-start justify-between gap-4 border-b border-slate-800 bg-[#0b111e] px-5 py-4">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800 bg-[#0b111e] px-6 py-4">
           {detail ? (
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-100">
+                <h2 className="text-lg font-semibold text-slate-100">
                   Expediente · {detail.setupName}
                 </h2>
                 <span
-                  className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                  className={`rounded px-2.5 py-0.5 text-xs font-semibold ${
                     detail.direction === 'LONG'
                       ? 'bg-emerald-500/15 text-emerald-300'
                       : 'bg-rose-500/15 text-rose-300'
@@ -255,28 +313,29 @@ export function TradeDetailModal({
                 >
                   {detail.direction}
                 </span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-sky-300">
+                <span className="rounded bg-slate-800 px-2.5 py-0.5 text-xs text-sky-300">
                   {detail.accountName}
                 </span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+                <span className="rounded bg-slate-800 px-2.5 py-0.5 text-xs text-slate-300">
                   {detail.strategyCode} ({detail.versionTag})
                 </span>
-                <span className="rounded bg-slate-800 px-2 py-0.5 text-xs text-slate-400">
+                <span className="rounded bg-slate-800 px-2.5 py-0.5 text-xs text-slate-400">
                   {detail.instrument}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400 tabular-nums">
+              <div className="flex flex-wrap items-center gap-4 text-sm text-slate-400 tabular-nums">
                 <span>
                   {detail.entryTime.replace('T', ' ')} →{' '}
                   {detail.exitTime.replace('T', ' ')}
                 </span>
                 <span>Qty: {detail.totalQty}</span>
+                <span>Comisión: ${detail.commission.toFixed(2)}</span>
                 <span>
                   MAE Máx: ${detail.maeMax.toFixed(2)} · MFE Máx: $
                   {detail.mfeMax.toFixed(2)}
                 </span>
                 <span
-                  className={`font-semibold ${
+                  className={`font-bold ${
                     detail.netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
                   }`}
                 >
@@ -290,14 +349,45 @@ export function TradeDetailModal({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
-            title="Cerrar (Esc)"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              disabled={isGeneratingFicha || isLoading || !detail}
+              onClick={() => void handleCopyFichaHd()}
+              className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                fichaCopied
+                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                  : 'border border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+              }`}
+              title="Genera una imagen PNG HD completa (1600px) del trade y la copia al portapapeles"
+            >
+              {isGeneratingFicha ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Generando...</span>
+                </>
+              ) : fichaCopied ? (
+                <>
+                  <Check className="h-4 w-4 text-emerald-400" />
+                  <span>¡Ficha HD copiada! Pega con Ctrl+V</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-4 w-4 text-sky-400" />
+                  <span>Copiar Ficha HD</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              title="Cerrar (Esc)"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Cuerpo */}
@@ -328,7 +418,7 @@ export function TradeDetailModal({
                   <span>Patas Ejecutadas ({detail.legs.length})</span>
                 </div>
                 <div className="overflow-x-auto rounded-lg border border-slate-800">
-                  <table className="w-full text-left text-xs">
+                  <table className="w-full text-left text-sm">
                     <thead className="border-b border-slate-800 bg-slate-900/70 text-slate-400">
                       <tr>
                         <th className="px-3 py-2 font-medium">Entrada</th>
@@ -479,11 +569,11 @@ export function TradeDetailModal({
                   )
                 ) : (
                   <textarea
-                    rows={7}
+                    rows={10}
                     value={rawLog}
                     onChange={(e) => setRawLog(e.target.value)}
                     placeholder="Pega aquí la salida del Output Window de NinjaTrader 8 (ej. Profundidad, Sep EMA200, Pend EMA200, TEMA9 Slope, AbortoCuna, BE GLOBAL...)"
-                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] p-3 font-mono text-xs text-slate-200 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] p-3.5 font-mono text-xs sm:text-[13px] leading-relaxed text-slate-200 focus:border-sky-500 focus:outline-none"
                   />
                 )}
               </section>
@@ -608,11 +698,11 @@ export function TradeDetailModal({
                     Notas del Trader
                   </label>
                   <textarea
-                    rows={4}
+                    rows={6}
                     value={traderNotes}
                     onChange={(e) => setTraderNotes(e.target.value)}
                     placeholder="Observaciones de ejecución, psicología, contexto de volumen o ajustes para la siguiente versión..."
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900 p-3 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 p-3.5 text-sm leading-relaxed text-slate-100 focus:border-sky-500 focus:outline-none"
                   />
                 </div>
               </section>
