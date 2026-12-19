@@ -1211,15 +1211,18 @@ export function queryAnalyticsDashboard(
     winRate: row.winRate,
   }));
 
-  // 4.5 Por Etiqueta (Tag) — una campaña multi-tag participa en cada uno de sus tags
+  // 4.5 Por Etiqueta (Tag) — una campaña multi-tag participa en cada uno de sus tags (salvo filtro explícito de etiqueta)
   const campsByTag = new Map<string, AnalyticsCampaignRow[]>();
   const untaggedCamps: AnalyticsCampaignRow[] = [];
   for (const camp of filteredCampaigns) {
     if (camp.tags.length === 0) {
-      untaggedCamps.push(camp);
+      if (!normalizedFilterTag) {
+        untaggedCamps.push(camp);
+      }
       continue;
     }
     for (const tag of camp.tags) {
+      if (normalizedFilterTag && tag !== normalizedFilterTag) continue;
       const list = campsByTag.get(tag) ?? [];
       list.push(camp);
       campsByTag.set(tag, list);

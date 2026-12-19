@@ -258,6 +258,8 @@ export function TradingCubeGrid({
   );
 
   const usesTimeDimension = pivotLevels.includes('time');
+  const activeFilterTag = filterPanelProps?.filters.tag;
+  const activeFilterExitName = filterPanelProps?.filters.exitName;
 
   const pivotTreeData = useMemo(() => {
     if (viewMode !== 'pivot') return [];
@@ -266,8 +268,18 @@ export function TradingCubeGrid({
       timeGranularity,
       campaigns,
       dailyRows: cubes.byDate,
+      activeFilterTag,
+      activeFilterExitName,
     });
-  }, [viewMode, pivotLevels, timeGranularity, campaigns, cubes.byDate]);
+  }, [
+    viewMode,
+    pivotLevels,
+    timeGranularity,
+    campaigns,
+    cubes.byDate,
+    activeFilterTag,
+    activeFilterExitName,
+  ]);
 
   useEffect(() => {
     if (!isExpanded) {

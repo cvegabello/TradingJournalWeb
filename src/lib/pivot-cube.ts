@@ -603,10 +603,17 @@ export function buildStrictTimeTree(
   });
 }
 
+function normalizeTagFilter(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().replace(/^#+/, '').toLowerCase();
+  return clean || undefined;
+}
+
 function getKeysForCampaign(
   camp: AnalyticsCampaignRow,
   dim: PivotDimensionKey,
-  timeGranularity: TimeGranularity
+  timeGranularity: TimeGranularity,
+  activeFilterTag?: string
 ): Array<{ key: string; label: string; subLabel?: string; sortKey: string }> {
   switch (dim) {
     case 'time': {
@@ -663,7 +670,21 @@ function getKeysForCampaign(
           sortKey: String(camp.hourBucket).padStart(2, '0'),
         },
       ];
-    case 'tag':
+    case 'tag': {
+      // Si el usuario filtró explícitamente por una etiqueta, solo agrupar bajo esa etiqueta (sin explotar co-etiquetas del mismo trade)
+      if (activeFilterTag) {
+        const matched = camp.tags.find(
+          (t) => normalizeTagFilter(t) === activeFilterTag
+        );
+        if (!matched) return [];
+        return [
+          {
+            key: `tag:${matched}`,
+            label: `#${matched}`,
+            sortKey: matched,
+          },
+        ];
+      }
       if (camp.tags.length === 0) {
         return [
           {
@@ -679,6 +700,7 @@ function getKeysForCampaign(
         label: `#${t}`,
         sortKey: t,
       }));
+    }
     default:
       return [];
   }
@@ -687,9 +709,14 @@ function getKeysForCampaign(
 function getKeysForLeg(
   leg: LegWithContext,
   dim: PivotDimensionKey,
-  timeGranularity: TimeGranularity
+  timeGranularity: TimeGranularity,
+  activeFilterTag?: string,
+  activeFilterExitName?: string
 ): Array<{ key: string; label: string; subLabel?: string; sortKey: string }> {
   if (dim === 'exit_name') {
+    if (activeFilterExitName && leg.exitName !== activeFilterExitName) {
+      return [];
+    }
     return [
       {
         key: leg.exitName,
@@ -733,7 +760,8 @@ function getKeysForLeg(
       legs: [],
     },
     dim,
-    timeGranularity
+    timeGranularity,
+    activeFilterTag
   );
 }
 
@@ -809,7 +837,9 @@ function buildPivotLevelNodes(
   zeroSessions: CubeGroupRow[],
   legs: LegWithContext[] | null,
   parentId: string,
-  campaignById: Map<number, AnalyticsCampaignRow>
+  campaignById: Map<number, AnalyticsCampaignRow>,
+  activeFilterTag?: string,
+  activeFilterExitName?: string
 ): PivotTreeNode[] {
   const dim = levels[depth];
   if (!dim) return [];
@@ -833,7 +863,13 @@ function buildPivotLevelNodes(
     >();
 
     for (const leg of activeLegs) {
-      for (const m of getKeysForLeg(leg, dim, timeGranularity)) {
+      for (const m of getKeysForLeg(
+        leg,
+        dim,
+        timeGranularity,
+        activeFilterTag,
+        activeFilterExitName
+      )) {
         const entry = grouped.get(m.key) ?? { meta: m, items: [] };
         entry.items.push(leg);
         grouped.set(m.key, entry);
@@ -854,7 +890,9 @@ function buildPivotLevelNodes(
               [],
               items,
               nodeId,
-              campaignById
+              campaignById,
+              activeFilterTag,
+              activeFilterExitName
             );
 
         let matchedCampaigns: AnalyticsCampaignRow[] | undefined;
@@ -918,7 +956,12 @@ function buildPivotLevelNodes(
   >();
 
   for (const camp of campaigns) {
-    for (const m of getKeysForCampaign(camp, dim, timeGranularity)) {
+    for (const m of getKeysForCampaign(
+      camp,
+      dim,
+      timeGranularity,
+      activeFilterTag
+    )) {
       const entry = grouped.get(m.key) ?? { meta: m, camps: [], zeros: [] };
       entry.camps.push(camp);
       grouped.set(m.key, entry);
@@ -964,7 +1007,9 @@ function buildPivotLevelNodes(
             zeros,
             null,
             nodeId,
-            campaignById
+            campaignById,
+            activeFilterTag,
+            activeFilterExitName
           );
 
       let matchedCampaigns: AnalyticsCampaignRow[] | undefined;
@@ -1049,6 +1094,8 @@ export function buildDynamicPivotTree(params: {
   timeGranularity: TimeGranularity;
   campaigns: AnalyticsCampaignRow[];
   dailyRows: CubeGroupRow[];
+  activeFilterTag?: string;
+  activeFilterExitName?: string;
 }): PivotTreeNode[] {
   const cleanLevels = params.levels.filter((l, idx, arr) => arr.indexOf(l) === idx);
   if (cleanLevels.length === 0) return [];
@@ -1073,6 +1120,8 @@ export function buildDynamicPivotTree(params: {
     zeroSessions,
     null,
     'pivot',
-    campaignById
+    campaignById,
+    normalizeTagFilter(params.activeFilterTag),
+    params.activeFilterExitName?.trim() || undefined
   );
 }

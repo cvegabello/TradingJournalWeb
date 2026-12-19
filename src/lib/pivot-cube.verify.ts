@@ -275,6 +275,39 @@ function run() {
   assert.equal(yearlyChart[0].netPnl, 30);
   assert.equal(yearlyChart[1].cumulativePeriodPnl, 70);
 
+  // 8. Verificar que al filtrar por etiqueta/motivo en el cubo solo aparezca la etiqueta/motivo filtrado (sin co-etiquetas)
+  const multiTagCampaigns: AnalyticsCampaignRow[] = [
+    {
+      ...campaigns[0],
+      tags: ['vela5-color-contra', 'midline-en-contra', 'revisar'],
+    },
+    {
+      ...campaigns[2],
+      tags: ['vela5-color-contra', 'tendencia'],
+    },
+  ];
+  const filteredTagTree = buildDynamicPivotTree({
+    levels: ['tag'],
+    timeGranularity: 'daily',
+    campaigns: multiTagCampaigns,
+    dailyRows: [],
+    activeFilterTag: '#vela5-color-contra',
+  });
+  assert.equal(filteredTagTree.length, 1);
+  assert.equal(filteredTagTree[0].label, '#vela5-color-contra');
+  assert.equal(filteredTagTree[0].count, 2);
+  assert.equal(filteredTagTree[0].matchedCampaigns?.length, 2);
+
+  const filteredExitTree = buildDynamicPivotTree({
+    levels: ['exit_name'],
+    timeGranularity: 'daily',
+    campaigns: [campaigns[0]],
+    dailyRows: [],
+    activeFilterExitName: 'Exit_TP1',
+  });
+  assert.equal(filteredExitTree.length, 1);
+  assert.equal(filteredExitTree[0].label, 'Exit_TP1');
+
   console.log('✓ pivot-cube.verify.ts pasó todas las aserciones');
 }
 
