@@ -40,6 +40,7 @@ import {
 
 import type {
   AnalyticsCampaignRow,
+  AnalyticsDashboardResponse,
   AuditIncompleteDate,
   CubeGroupRow,
   TimeGranularity,
@@ -53,12 +54,30 @@ import {
   type PivotDimensionKey,
   type PivotTreeNode,
 } from '@/lib/pivot-cube';
+import {
+  DashboardFiltersSidebar,
+  type DashboardFilterState,
+} from './DashboardFiltersSidebar';
 
 export type CubeViewMode = 'campaigns' | 'pivot';
 export type GridDensityScale = 'compact' | 'normal' | 'comfortable';
 
 interface CampaignRowWithCum extends AnalyticsCampaignRow {
   cumulativeStrategyPnl: number;
+}
+
+export interface GridModalFilterPanelProps {
+  filters: DashboardFilterState;
+  filterOptions: AnalyticsDashboardResponse['filterOptions'];
+  activeFilterCount: number;
+  isLoading: boolean;
+  onUpdateFilter: <K extends keyof DashboardFilterState>(
+    key: K,
+    value: DashboardFilterState[K]
+  ) => void;
+  onSubmitSearchEnter: () => void;
+  onRefresh: () => void;
+  onReset: () => void;
 }
 
 interface TradingCubeGridProps {
@@ -83,6 +102,7 @@ interface TradingCubeGridProps {
   onToggleExpand: () => void;
   onCampaignDoubleClick: (campaign: AnalyticsCampaignRow) => void;
   onSessionDoubleClick: (sessionId: number) => void;
+  filterPanelProps?: GridModalFilterPanelProps;
 }
 
 const QUICK_PRESETS: Array<{
@@ -125,19 +145,19 @@ function getDensityClasses(scale: GridDensityScale) {
       };
     case 'comfortable':
       return {
-        tableText: 'text-[15px]',
-        headText: 'text-sm',
+        tableText: 'text-[17px]',
+        headText: 'text-[15px]',
         cellPad: 'px-4 py-3.5',
-        headPad: 'px-4 py-3.5',
-        badgeText: 'text-xs',
+        headPad: 'px-4 py-4',
+        badgeText: 'text-sm',
       };
     default:
       return {
-        tableText: 'text-sm',
-        headText: 'text-[13px]',
+        tableText: 'text-[15px]',
+        headText: 'text-sm',
         cellPad: 'px-3.5 py-3',
-        headPad: 'px-3.5 py-3',
-        badgeText: 'text-xs',
+        headPad: 'px-3.5 py-3.5',
+        badgeText: 'text-[13px]',
       };
   }
 }
@@ -194,14 +214,16 @@ export function TradingCubeGrid({
   onToggleExpand,
   onCampaignDoubleClick,
   onSessionDoubleClick,
+  filterPanelProps,
 }: TradingCubeGridProps) {
   const [viewMode, setViewMode] = useState<CubeViewMode>('campaigns');
   const [pivotLevels, setPivotLevels] = useState<PivotDimensionKey[]>(['time']);
   const [timeGranularity, setTimeGranularity] =
     useState<TimeGranularity>('daily');
 
-  // Estados de tamaño, pantalla completa y densidad adaptativa del modal expandido
+  // Estados de tamaño, pantalla completa, filtros internos y densidad adaptativa del modal
   const [isFullScreen, setIsFullScreen] = useState(false);
+  const [isModalFiltersOpen, setIsModalFiltersOpen] = useState(false);
   const [modalSize, setModalSize] = useState<{
     width: number;
     height: number;
@@ -250,6 +272,7 @@ export function TradingCubeGrid({
   useEffect(() => {
     if (!isExpanded) {
       setIsFullScreen(false);
+      setIsModalFiltersOpen(false);
       setModalSize(null);
       return;
     }
@@ -364,7 +387,7 @@ export function TradingCubeGrid({
     const w = modalSize?.width ?? containerDims.width;
     const h = modalSize?.height ?? containerDims.height;
     if (w < 940 || h < 560) return 'compact';
-    if (w >= 1280 && h >= 680) return 'comfortable';
+    if (w >= 1100 && h >= 580) return 'comfortable';
     return 'normal';
   }, [isExpanded, isFullScreen, modalSize, containerDims]);
 
@@ -568,158 +591,192 @@ export function TradingCubeGrid({
         </div>
       </div>
 
-      {viewMode === 'pivot' && (
-        <div className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/45 p-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-sky-300">
-              <Layers className="h-3.5 w-3.5" />
-              Cubo Dinámico:
-            </span>
-
-            <div className="flex items-center gap-1.5">
-              <label className="text-xs font-medium text-slate-400">
-                Nivel 1
-              </label>
-              <select
-                value={level1}
-                onChange={(e) =>
-                  handleLevel1Change(e.target.value as PivotDimensionKey)
-                }
-                className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
-              >
-                {PIVOT_DIMENSION_KEYS.map((dim) => (
-                  <option key={dim} value={dim}>
-                    {PIVOT_DIMENSION_LABELS[dim]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {level2 && (
-              <button
-                type="button"
-                onClick={handleSwapLevel1And2}
-                title="Invertir Nivel 1 y Nivel 2"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1.5 text-xs font-medium text-slate-300 transition hover:border-sky-500/40 hover:text-sky-300"
-              >
-                <ArrowLeftRight className="h-3.5 w-3.5" />
-                <span>Invertir</span>
-              </button>
-            )}
-
-            <div className="flex items-center gap-1.5">
-              <label className="text-xs font-medium text-slate-400">
-                Nivel 2
-              </label>
-              <select
-                value={level2}
-                onChange={(e) => handleLevel2Change(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
-              >
-                <option value="">(Ninguno)</option>
-                {PIVOT_DIMENSION_KEYS.filter((d) => d !== level1).map((dim) => (
-                  <option key={dim} value={dim}>
-                    {PIVOT_DIMENSION_LABELS[dim]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {level2 && (
-              <div className="flex items-center gap-1.5">
-                <label className="text-xs font-medium text-slate-400">
-                  Nivel 3
-                </label>
-                <select
-                  value={level3}
-                  onChange={(e) => handleLevel3Change(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
-                >
-                  <option value="">(Ninguno)</option>
-                  {PIVOT_DIMENSION_KEYS.filter(
-                    (d) => d !== level1 && d !== level2
-                  ).map((dim) => (
-                    <option key={dim} value={dim}>
-                      {PIVOT_DIMENSION_LABELS[dim]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-
-          {usesTimeDimension && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2">
-              <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                Granularidad de Tiempo:
-              </span>
-              {TIME_GRANULARITY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setTimeGranularity(opt.id)}
-                  className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
-                    timeGranularity === opt.id
-                      ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
-                      : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {viewMode === 'pivot' &&
-        usesTimeDimension &&
-        auditIncompleteDates.length > 0 && (
-          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs sm:text-sm text-amber-200">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-            <div>
-              <span className="font-semibold">
-                Auditoría de sesiones ({auditIncompleteDates.length} fecha(s)
-                incompleta(s)):
-              </span>{' '}
-              <span className="text-amber-100/90">
-                {auditIncompleteDates
-                  .slice(0, 3)
-                  .map(
-                    (a) =>
-                      `${a.sessionDate} (falta ${a.missingStrategies.join(', ')})`
-                  )
-                  .join(' · ')}
-                {auditIncompleteDates.length > 3
-                  ? ` · y ${auditIncompleteDates.length - 3} más`
-                  : ''}
-                . Recuerda cargar su reporte o registrar su Día $0.00 en Carga
-                NT8.
-              </span>
-            </div>
-          </div>
+      <div
+        className={
+          isExpanded
+            ? 'flex min-h-0 flex-1 flex-col gap-3 md:flex-row'
+            : 'space-y-4'
+        }
+      >
+        {isExpanded && filterPanelProps && (
+          <DashboardFiltersSidebar
+            mode="modal"
+            filters={filterPanelProps.filters}
+            filterOptions={filterPanelProps.filterOptions}
+            activeFilterCount={filterPanelProps.activeFilterCount}
+            isOpen={isModalFiltersOpen}
+            isLoading={filterPanelProps.isLoading}
+            onToggleOpen={setIsModalFiltersOpen}
+            onUpdateFilter={filterPanelProps.onUpdateFilter}
+            onSubmitSearchEnter={filterPanelProps.onSubmitSearchEnter}
+            onRefresh={filterPanelProps.onRefresh}
+            onReset={filterPanelProps.onReset}
+          />
         )}
 
-      {viewMode === 'campaigns' ? (
-        <CampaignsTable
-          data={campaignsWithCumulative}
-          isExpanded={isExpanded}
-          densityScale={densityScale}
-          onCampaignDoubleClick={onCampaignDoubleClick}
-        />
-      ) : (
-        <PivotTreeTable
-          key={`${pivotLevels.join('-')}-${timeGranularity}`}
-          data={pivotTreeData}
-          levels={pivotLevels}
-          timeGranularity={timeGranularity}
-          isExpanded={isExpanded}
-          densityScale={densityScale}
-          cumulativeByCampaignId={cumulativeByCampaignId}
-          onCampaignSelect={onCampaignDoubleClick}
-          onSessionDoubleClick={onSessionDoubleClick}
-        />
-      )}
+        <div
+          className={
+            isExpanded
+              ? 'flex min-w-0 min-h-0 flex-1 flex-col gap-3'
+              : 'space-y-4'
+          }
+        >
+          {viewMode === 'pivot' && (
+            <div className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/45 p-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-sky-300">
+                  <Layers className="h-3.5 w-3.5" />
+                  Cubo Dinámico:
+                </span>
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs font-medium text-slate-400">
+                    Nivel 1
+                  </label>
+                  <select
+                    value={level1}
+                    onChange={(e) =>
+                      handleLevel1Change(e.target.value as PivotDimensionKey)
+                    }
+                    className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
+                  >
+                    {PIVOT_DIMENSION_KEYS.map((dim) => (
+                      <option key={dim} value={dim}>
+                        {PIVOT_DIMENSION_LABELS[dim]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {level2 && (
+                  <button
+                    type="button"
+                    onClick={handleSwapLevel1And2}
+                    title="Invertir Nivel 1 y Nivel 2"
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 py-1.5 text-xs font-medium text-slate-300 transition hover:border-sky-500/40 hover:text-sky-300"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5" />
+                    <span>Invertir</span>
+                  </button>
+                )}
+
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs font-medium text-slate-400">
+                    Nivel 2
+                  </label>
+                  <select
+                    value={level2}
+                    onChange={(e) => handleLevel2Change(e.target.value)}
+                    className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
+                  >
+                    <option value="">(Ninguno)</option>
+                    {PIVOT_DIMENSION_KEYS.filter((d) => d !== level1).map(
+                      (dim) => (
+                        <option key={dim} value={dim}>
+                          {PIVOT_DIMENSION_LABELS[dim]}
+                        </option>
+                      )
+                    )}
+                  </select>
+                </div>
+
+                {level2 && (
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-xs font-medium text-slate-400">
+                      Nivel 3
+                    </label>
+                    <select
+                      value={level3}
+                      onChange={(e) => handleLevel3Change(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-[#0b0f19] px-2.5 py-1.5 text-sm text-slate-100 outline-none focus:border-sky-500"
+                    >
+                      <option value="">(Ninguno)</option>
+                      {PIVOT_DIMENSION_KEYS.filter(
+                        (d) => d !== level1 && d !== level2
+                      ).map((dim) => (
+                        <option key={dim} value={dim}>
+                          {PIVOT_DIMENSION_LABELS[dim]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              {usesTimeDimension && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2">
+                  <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Granularidad de Tiempo:
+                  </span>
+                  {TIME_GRANULARITY_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTimeGranularity(opt.id)}
+                      className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
+                        timeGranularity === opt.id
+                          ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                          : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {viewMode === 'pivot' &&
+            usesTimeDimension &&
+            auditIncompleteDates.length > 0 && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs sm:text-sm text-amber-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div>
+                  <span className="font-semibold">
+                    Auditoría de sesiones ({auditIncompleteDates.length} fecha(s)
+                    incompleta(s)):
+                  </span>{' '}
+                  <span className="text-amber-100/90">
+                    {auditIncompleteDates
+                      .slice(0, 3)
+                      .map(
+                        (a) =>
+                          `${a.sessionDate} (falta ${a.missingStrategies.join(', ')})`
+                      )
+                      .join(' · ')}
+                    {auditIncompleteDates.length > 3
+                      ? ` · y ${auditIncompleteDates.length - 3} más`
+                      : ''}
+                    . Recuerda cargar su reporte o registrar su Día $0.00 en
+                    Carga NT8.
+                  </span>
+                </div>
+              </div>
+            )}
+
+          {viewMode === 'campaigns' ? (
+            <CampaignsTable
+              data={campaignsWithCumulative}
+              isExpanded={isExpanded}
+              densityScale={densityScale}
+              onCampaignDoubleClick={onCampaignDoubleClick}
+            />
+          ) : (
+            <PivotTreeTable
+              key={`${pivotLevels.join('-')}-${timeGranularity}`}
+              data={pivotTreeData}
+              levels={pivotLevels}
+              timeGranularity={timeGranularity}
+              isExpanded={isExpanded}
+              densityScale={densityScale}
+              cumulativeByCampaignId={cumulativeByCampaignId}
+              onCampaignSelect={onCampaignDoubleClick}
+              onSessionDoubleClick={onSessionDoubleClick}
+            />
+          )}
+        </div>
+      </div>
 
       {/* Controladores de redimensionamiento manual en modal expandido */}
       {isExpanded && !isFullScreen && (
@@ -1507,8 +1564,10 @@ function PivotTreeTable({
                             <span>Clic en cualquier fila para abrir su Expediente</span>
                           </div>
                           <div className="overflow-x-auto">
-                            <table className={`w-full text-left ${d.badgeText}`}>
-                              <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                            <table className={`w-full text-left ${d.tableText}`}>
+                              <thead
+                                className={`border-b border-slate-800 uppercase tracking-wider text-slate-400 ${d.badgeText}`}
+                              >
                                 <tr>
                                   <th className="px-2.5 py-2">Entrada</th>
                                   <th className="px-2.5 py-2">Cuenta</th>
