@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -26,7 +26,13 @@ import type {
   EquityPoint,
   ExitPnlPoint,
   HourlyPnlPoint,
+  TimeGranularity,
 } from '@/lib/analytics';
+import {
+  aggregateDailyPnlByGranularity,
+  TIME_GRANULARITY_OPTIONS,
+  type DailyChartPeriodPoint,
+} from '@/lib/pivot-cube';
 
 interface AnalyticsChartsProps {
   equityCurve: EquityPoint[];
@@ -89,8 +95,15 @@ export function AnalyticsCharts({
   const [equityMode, setEquityMode] = useState<'combined' | 'comparative'>(
     'combined'
   );
+  const [dailyGranularity, setDailyGranularity] =
+    useState<TimeGranularity>('daily');
   const [maximizedChart, setMaximizedChart] = useState<ChartId | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  const periodPnlData = useMemo(
+    () => aggregateDailyPnlByGranularity(dailyPnl, dailyGranularity),
+    [dailyPnl, dailyGranularity]
+  );
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -163,6 +176,32 @@ export function AnalyticsCharts({
       >
         Comparativa
       </button>
+    </div>
+  );
+
+  const renderDailyGranularityToggle = (compact = false) => (
+    <div
+      className={`inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-900 p-0.5 ${
+        compact ? 'text-[11px]' : 'text-xs'
+      }`}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      {TIME_GRANULARITY_OPTIONS.map((opt) => (
+        <button
+          key={opt.id}
+          type="button"
+          onClick={() => setDailyGranularity(opt.id)}
+          className={`rounded-md font-medium transition ${
+            compact ? 'px-2 py-0.5' : 'px-2.5 py-1'
+          } ${
+            dailyGranularity === opt.id
+              ? 'bg-sky-500/20 text-sky-300'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          {opt.label}
+        </button>
+      ))}
     </div>
   );
 
@@ -425,18 +464,18 @@ export function AnalyticsCharts({
     }
 
     if (chartId === 'daily') {
-      if (dailyPnl.length === 0) {
+      if (periodPnlData.length === 0) {
         return <EmptyChart message="Sin días registrados." />;
       }
       return (
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
-            data={dailyPnl}
+            data={periodPnlData}
             margin={{ top: 10, right: 16, left: 4, bottom: 4 }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
             <XAxis
-              dataKey="date"
+              dataKey="label"
               tick={{ fill: '#94a3b8', fontSize: tickFontSize }}
               tickLine={false}
               axisLine={{ stroke: '#1e293b' }}
@@ -452,19 +491,23 @@ export function AnalyticsCharts({
             <Tooltip
               content={({ active, payload }) => {
                 if (!active || !payload?.length) return null;
-                const pt = payload[0].payload as DailyPnlPoint;
+                const pt = payload[0].payload as DailyChartPeriodPoint;
                 return (
                   <div
                     className={`rounded-lg border border-slate-700 bg-[#090d16] p-3.5 shadow-xl ${tooltipTextClass}`}
                   >
                     <div className="font-semibold text-slate-200">
-                      {pt.date}
+                      {pt.label}
                     </div>
-                    <div className="mt-1 tabular-nums">
+                    <div className="mt-1 space-y-0.5 tabular-nums">
+                      <div className="text-xs text-slate-400">
+                        Días: {pt.activeDays} activos · {pt.zeroTradeDays} en
+                        $0.00
+                      </div>
                       {pt.isZeroTradeOnly ? (
-                        <span className="text-amber-300">
-                          Día $0.00 (Sin trades)
-                        </span>
+                        <div className="text-amber-300">
+                          Período $0.00 (Sin trades)
+                        </div>
                       ) : (
                         <>
                           <div className="text-slate-400">
@@ -477,19 +520,31 @@ export function AnalyticsCharts({
                                 : 'font-semibold text-rose-400'
                             }
                           >
-                            PnL: {formatUsdExact(pt.netPnl)}
+                            PnL Período: {formatUsdExact(pt.netPnl)}
                           </div>
                         </>
                       )}
+                      <div className="border-t border-slate-800 pt-1 text-xs">
+                        <span className="text-slate-400">Acumulado: </span>
+                        <span
+                          className={`font-semibold ${
+                            pt.cumulativePeriodPnl >= 0
+                              ? 'text-sky-300'
+                              : 'text-rose-300'
+                          }`}
+                        >
+                          {formatUsdExact(pt.cumulativePeriodPnl)}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 );
               }}
             />
             <Bar dataKey="netPnl" radius={[4, 4, 0, 0]}>
-              {dailyPnl.map((entry) => (
+              {periodPnlData.map((entry) => (
                 <Cell
-                  key={entry.date}
+                  key={entry.key}
                   fill={entry.netPnl >= 0 ? '#10b981' : '#f43f5e'}
                 />
               ))}
@@ -678,8 +733,12 @@ export function AnalyticsCharts({
           : 'Superpuesta por Estrategia vs Combinado';
       case 'drawdown':
         return 'Caída desde pico ($)';
-      case 'daily':
-        return 'Incluye días $0.00';
+      case 'daily': {
+        const granLabel =
+          TIME_GRANULARITY_OPTIONS.find((t) => t.id === dailyGranularity)
+            ?.label ?? 'Diaria';
+        return `Agrupación: ${granLabel} · Incluye días $0.00`;
+      }
       case 'hourly':
         return 'Hora de entrada';
       case 'exit':
@@ -702,7 +761,12 @@ export function AnalyticsCharts({
 
       {/* Fila inferior: PnL por Día, PnL por Hora, PnL por Motivo de Salida */}
       <div className="grid gap-4 lg:grid-cols-3">
-        {renderChartCard('daily', getChartSubtitle('daily'), 'h-64')}
+        {renderChartCard(
+          'daily',
+          getChartSubtitle('daily'),
+          'h-64',
+          renderDailyGranularityToggle(true)
+        )}
         {renderChartCard('hourly', getChartSubtitle('hourly'), 'h-64')}
         {renderChartCard('exit', getChartSubtitle('exit'), 'h-64')}
       </div>
@@ -770,8 +834,10 @@ export function AnalyticsCharts({
                 </p>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {maximizedChart === 'equity' && renderEquityToggle(false)}
+                {maximizedChart === 'daily' &&
+                  renderDailyGranularityToggle(false)}
                 <button
                   type="button"
                   onClick={() => setMaximizedChart(null)}

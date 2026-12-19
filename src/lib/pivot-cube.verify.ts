@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 
 import type { AnalyticsCampaignRow, CubeGroupRow } from './analytics';
-import { buildDynamicPivotTree } from './pivot-cube';
+import {
+  aggregateDailyPnlByGranularity,
+  buildDynamicPivotTree,
+  computeCumulativeByStrategy,
+} from './pivot-cube';
 
 function makeCampaign(
   id: number,
@@ -226,6 +230,50 @@ function run() {
     exitTp1.children.reduce((acc, h) => acc + h.netPnl, 0),
     70
   );
+
+  // 5. Verificar matchedCampaigns en hojas (drill-down por etiqueta y por motivo de salida)
+  const tagNodes = buildDynamicPivotTree({
+    levels: ['tag'],
+    timeGranularity: 'daily',
+    campaigns,
+    dailyRows,
+  });
+  const tendenciaNode = tagNodes.find((n) => n.label === '#Tendencia');
+  assert.ok(tendenciaNode);
+  assert.equal(tendenciaNode.matchedCampaigns?.length, 3);
+  assert.equal(tendenciaNode.matchedCampaigns?.[0].id, 1);
+  assert.equal(tendenciaNode.matchedCampaigns?.[2].id, 3);
+
+  const hourLeaves = exitTp1.children;
+  assert.equal(hourLeaves[0].matchedCampaigns?.length, 1);
+
+  // 6. Verificar Acumulado cronológico independiente por estrategia (invariante al orden de entrada)
+  const reversedCampaigns = [...campaigns].reverse();
+  const cumMap = computeCumulativeByStrategy(reversedCampaigns);
+  assert.equal(cumMap.get(1), 50); // Dumbo 1: +50
+  assert.equal(cumMap.get(2), -20); // Cascada 1: -20
+  assert.equal(cumMap.get(3), 90); // Dumbo 2: 50 + 40 = 90
+
+  // 7. Verificar aggregateDailyPnlByGranularity (mensual y anual)
+  const sampleDaily = [
+    { date: '2026-11-17', netPnl: 50, campaigns: 1, isZeroTradeOnly: false },
+    { date: '2026-11-18', netPnl: 0, campaigns: 0, isZeroTradeOnly: true },
+    { date: '2026-12-28', netPnl: -20, campaigns: 1, isZeroTradeOnly: false },
+    { date: '2027-01-05', netPnl: 40, campaigns: 1, isZeroTradeOnly: false },
+  ];
+  const monthlyChart = aggregateDailyPnlByGranularity(sampleDaily, 'monthly');
+  assert.equal(monthlyChart.length, 3);
+  assert.equal(monthlyChart[0].activeDays, 1);
+  assert.equal(monthlyChart[0].zeroTradeDays, 1);
+  assert.equal(monthlyChart[0].cumulativePeriodPnl, 50);
+  assert.equal(monthlyChart[1].cumulativePeriodPnl, 30);
+  assert.equal(monthlyChart[2].cumulativePeriodPnl, 70);
+
+  const yearlyChart = aggregateDailyPnlByGranularity(sampleDaily, 'yearly');
+  assert.equal(yearlyChart.length, 2);
+  assert.equal(yearlyChart[0].label, '2026');
+  assert.equal(yearlyChart[0].netPnl, 30);
+  assert.equal(yearlyChart[1].cumulativePeriodPnl, 70);
 
   console.log('✓ pivot-cube.verify.ts pasó todas las aserciones');
 }

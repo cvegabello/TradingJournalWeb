@@ -2,6 +2,7 @@ import type {
   AnalyticsCampaignRow,
   AnalyticsLegRow,
   CubeGroupRow,
+  DailyPnlPoint,
   TimeGranularity,
 } from './analytics';
 
@@ -43,6 +44,7 @@ export interface PivotTreeNode {
   attachmentsCount?: number;
   hasNotes?: boolean;
   missingStrategies?: string[];
+  matchedCampaigns?: AnalyticsCampaignRow[];
   children: PivotTreeNode[];
 }
 
@@ -93,6 +95,18 @@ const TIME_BADGE: Record<TimeGranularity, string> = {
   weekly: 'Semana',
   daily: 'Sesión',
 };
+
+export const TIME_GRANULARITY_OPTIONS: Array<{
+  id: TimeGranularity;
+  label: string;
+}> = [
+  { id: 'daily', label: 'Diaria' },
+  { id: 'weekly', label: 'Semanal' },
+  { id: 'monthly', label: 'Mensual' },
+  { id: 'quarterly', label: 'Trimestral (Q)' },
+  { id: 'semiannual', label: 'Semestral' },
+  { id: 'yearly', label: 'Anual' },
+];
 
 export const PIVOT_DIMENSION_LABELS: Record<PivotDimensionKey, string> = {
   time: 'Tiempo',
@@ -311,9 +325,143 @@ function summarizeLegItems(items: LegWithContext[]) {
   };
 }
 
+function sortCampaignsChronological(
+  items: AnalyticsCampaignRow[]
+): AnalyticsCampaignRow[] {
+  return [...items].sort(
+    (a, b) =>
+      a.entryTime.localeCompare(b.entryTime) ||
+      a.exitTime.localeCompare(b.exitTime) ||
+      a.id - b.id
+  );
+}
+
+/**
+ * Calcula el acumulado cronológico independiente por estrategia sobre el conjunto
+ * de campañas filtrado. El valor queda fijo por campaign.id aunque se reordene la tabla.
+ */
+export function computeCumulativeByStrategy(
+  campaigns: AnalyticsCampaignRow[]
+): Map<number, number> {
+  const ordered = sortCampaignsChronological(campaigns);
+  const runningByStrategy = new Map<string, number>();
+  const result = new Map<number, number>();
+
+  for (const camp of ordered) {
+    const next = round2((runningByStrategy.get(camp.strategyCode) ?? 0) + camp.netPnl);
+    runningByStrategy.set(camp.strategyCode, next);
+    result.set(camp.id, next);
+  }
+
+  return result;
+}
+
+export interface DailyChartPeriodPoint {
+  key: string;
+  label: string;
+  sortKey: string;
+  netPnl: number;
+  cumulativePeriodPnl: number;
+  campaigns: number;
+  activeDays: number;
+  zeroTradeDays: number;
+  isZeroTradeOnly: boolean;
+}
+
+/**
+ * Agrupa la serie de PnL por Día según la granularidad temporal elegida
+ * (Diaria, Semanal, Mensual, Trimestral, Semestral o Anual).
+ */
+export function aggregateDailyPnlByGranularity(
+  dailyPnl: DailyPnlPoint[],
+  granularity: TimeGranularity
+): DailyChartPeriodPoint[] {
+  if (dailyPnl.length === 0) return [];
+
+  if (granularity === 'daily') {
+    const sorted = [...dailyPnl].sort((a, b) => a.date.localeCompare(b.date));
+    let running = 0;
+    return sorted.map((pt) => {
+      running = round2(running + pt.netPnl);
+      return {
+        key: pt.date,
+        label: pt.date,
+        sortKey: pt.date,
+        netPnl: round2(pt.netPnl),
+        cumulativePeriodPnl: running,
+        campaigns: pt.campaigns,
+        activeDays: pt.isZeroTradeOnly ? 0 : 1,
+        zeroTradeDays: pt.isZeroTradeOnly ? 1 : 0,
+        isZeroTradeOnly: pt.isZeroTradeOnly,
+      };
+    });
+  }
+
+  const buckets = new Map<
+    string,
+    {
+      dates: string[];
+      netPnl: number;
+      campaigns: number;
+      activeDays: number;
+      zeroTradeDays: number;
+    }
+  >();
+
+  for (const pt of dailyPnl) {
+    const meta = getTimeBucketInfo(pt.date, granularity);
+    const entry = buckets.get(meta.key) ?? {
+      dates: [],
+      netPnl: 0,
+      campaigns: 0,
+      activeDays: 0,
+      zeroTradeDays: 0,
+    };
+    entry.dates.push(pt.date);
+    entry.netPnl += pt.netPnl;
+    entry.campaigns += pt.campaigns;
+    if (pt.isZeroTradeOnly) {
+      entry.zeroTradeDays += 1;
+    } else {
+      entry.activeDays += 1;
+    }
+    buckets.set(meta.key, entry);
+  }
+
+  const items = Array.from(buckets.entries())
+    .map(([key, bucket]) => {
+      const meta = getTimeBucketInfo(
+        bucket.dates[0],
+        granularity,
+        granularity === 'weekly' ? bucket.dates : undefined
+      );
+      return {
+        key,
+        label: meta.label,
+        sortKey: meta.sortKey,
+        netPnl: round2(bucket.netPnl),
+        campaigns: bucket.campaigns,
+        activeDays: bucket.activeDays,
+        zeroTradeDays: bucket.zeroTradeDays,
+        isZeroTradeOnly: bucket.activeDays === 0 && bucket.zeroTradeDays > 0,
+      };
+    })
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  let running = 0;
+  return items.map((item) => {
+    running = round2(running + item.netPnl);
+    return {
+      ...item,
+      cumulativePeriodPnl: running,
+    };
+  });
+}
+
 function sessionRowToLeafNode(
   row: CubeGroupRow,
-  parentId: string
+  parentId: string,
+  sessionCampaigns: AnalyticsCampaignRow[]
 ): PivotTreeNode {
   return {
     id: `${parentId}|${row.key}`,
@@ -342,6 +490,10 @@ function sessionRowToLeafNode(
     attachmentsCount: row.attachmentsCount,
     hasNotes: row.hasNotes,
     missingStrategies: row.missingStrategies,
+    matchedCampaigns:
+      sessionCampaigns.length > 0
+        ? sortCampaignsChronological(sessionCampaigns)
+        : undefined,
     children: [],
   };
 }
@@ -357,7 +509,19 @@ export function buildStrictTimeTree(
   parentId = 'time'
 ): PivotTreeNode[] {
   if (granularity === 'daily') {
-    return dailyRows.map((row) => sessionRowToLeafNode(row, parentId));
+    const campsBySession = new Map<number, AnalyticsCampaignRow[]>();
+    for (const camp of campaigns) {
+      const list = campsBySession.get(camp.sessionId) ?? [];
+      list.push(camp);
+      campsBySession.set(camp.sessionId, list);
+    }
+    return dailyRows.map((row) =>
+      sessionRowToLeafNode(
+        row,
+        parentId,
+        row.sessionId ? campsBySession.get(row.sessionId) ?? [] : []
+      )
+    );
   }
 
   const currentIdx = TIME_ORDER.indexOf(granularity);
@@ -644,7 +808,8 @@ function buildPivotLevelNodes(
   campaigns: AnalyticsCampaignRow[],
   zeroSessions: CubeGroupRow[],
   legs: LegWithContext[] | null,
-  parentId: string
+  parentId: string,
+  campaignById: Map<number, AnalyticsCampaignRow>
 ): PivotTreeNode[] {
   const dim = levels[depth];
   if (!dim) return [];
@@ -688,8 +853,21 @@ function buildPivotLevelNodes(
               campaigns,
               [],
               items,
-              nodeId
+              nodeId,
+              campaignById
             );
+
+        let matchedCampaigns: AnalyticsCampaignRow[] | undefined;
+        if (isLeafLevel) {
+          const uniq = new Map<number, AnalyticsCampaignRow>();
+          for (const leg of items) {
+            const c = campaignById.get(leg.campaignId);
+            if (c) uniq.set(c.id, c);
+          }
+          if (uniq.size > 0) {
+            matchedCampaigns = sortCampaignsChronological(Array.from(uniq.values()));
+          }
+        }
 
         return {
           id: nodeId,
@@ -712,6 +890,7 @@ function buildPivotLevelNodes(
           mfeMax: stats.mfeMax,
           activeDays: stats.activeDays,
           zeroTradeDays: 0,
+          matchedCampaigns,
           children,
         };
       }
@@ -784,8 +963,16 @@ function buildPivotLevelNodes(
             camps,
             zeros,
             null,
-            nodeId
+            nodeId,
+            campaignById
           );
+
+      let matchedCampaigns: AnalyticsCampaignRow[] | undefined;
+      if (isLeafLevel && camps.length > 0) {
+        const uniq = new Map<number, AnalyticsCampaignRow>();
+        for (const c of camps) uniq.set(c.id, c);
+        matchedCampaigns = sortCampaignsChronological(Array.from(uniq.values()));
+      }
 
       const firstCamp = camps[0];
       const firstZero = zeros[0];
@@ -834,6 +1021,7 @@ function buildPivotLevelNodes(
         attachmentsCount: singleSessionId ? firstZero?.attachmentsCount : undefined,
         hasNotes: singleSessionId ? firstZero?.hasNotes : undefined,
         missingStrategies: singleSessionId ? firstZero?.missingStrategies : undefined,
+        matchedCampaigns,
         children,
       };
     }
@@ -874,6 +1062,9 @@ export function buildDynamicPivotTree(params: {
   }
 
   const zeroSessions = params.dailyRows.filter((d) => d.isZeroTradeDay);
+  const campaignById = new Map<number, AnalyticsCampaignRow>(
+    params.campaigns.map((c) => [c.id, c])
+  );
   return buildPivotLevelNodes(
     cleanLevels,
     0,
@@ -881,6 +1072,7 @@ export function buildDynamicPivotTree(params: {
     params.campaigns,
     zeroSessions,
     null,
-    'pivot'
+    'pivot',
+    campaignById
   );
 }

@@ -1,6 +1,13 @@
 'use client';
 
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   createColumnHelper,
   flexRender,
@@ -22,10 +29,12 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Clock,
+  Expand,
   FileText,
   Layers,
   Maximize2,
   Minimize2,
+  Shrink,
   StickyNote,
 } from 'lucide-react';
 
@@ -38,12 +47,19 @@ import type {
 } from '@/lib/analytics';
 import {
   buildDynamicPivotTree,
+  computeCumulativeByStrategy,
   PIVOT_DIMENSION_LABELS,
+  TIME_GRANULARITY_OPTIONS,
   type PivotDimensionKey,
   type PivotTreeNode,
 } from '@/lib/pivot-cube';
 
 export type CubeViewMode = 'campaigns' | 'pivot';
+export type GridDensityScale = 'compact' | 'normal' | 'comfortable';
+
+interface CampaignRowWithCum extends AnalyticsCampaignRow {
+  cumulativeStrategyPnl: number;
+}
 
 interface TradingCubeGridProps {
   campaigns: AnalyticsCampaignRow[];
@@ -92,21 +108,81 @@ const PIVOT_DIMENSION_KEYS: PivotDimensionKey[] = [
   'tag',
 ];
 
-const TIME_GRANULARITY_OPTIONS: Array<{ id: TimeGranularity; label: string }> = [
-  { id: 'yearly', label: 'Anual' },
-  { id: 'semiannual', label: 'Semestral' },
-  { id: 'quarterly', label: 'Trimestral (Q)' },
-  { id: 'monthly', label: 'Mensual' },
-  { id: 'weekly', label: 'Semanal' },
-  { id: 'daily', label: 'Diaria' },
-];
-
 function formatMoney(value: number, showPlus = false): string {
   const sign = value < 0 ? '-' : showPlus && value > 0 ? '+' : '';
   return `${sign}$${Math.abs(value).toFixed(2)}`;
 }
 
-const campaignColumnHelper = createColumnHelper<AnalyticsCampaignRow>();
+function getDensityClasses(scale: GridDensityScale) {
+  switch (scale) {
+    case 'compact':
+      return {
+        tableText: 'text-xs',
+        headText: 'text-[11px]',
+        cellPad: 'px-2.5 py-2',
+        headPad: 'px-2.5 py-2.5',
+        badgeText: 'text-[11px]',
+      };
+    case 'comfortable':
+      return {
+        tableText: 'text-[15px]',
+        headText: 'text-sm',
+        cellPad: 'px-4 py-3.5',
+        headPad: 'px-4 py-3.5',
+        badgeText: 'text-xs',
+      };
+    default:
+      return {
+        tableText: 'text-sm',
+        headText: 'text-[13px]',
+        cellPad: 'px-3.5 py-3',
+        headPad: 'px-3.5 py-3',
+        badgeText: 'text-xs',
+      };
+  }
+}
+
+function EvidenceBadges({
+  attachmentsCount,
+  hasRawLog,
+  hasNotes,
+}: {
+  attachmentsCount: number;
+  hasRawLog: boolean;
+  hasNotes: boolean;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-1.5 text-slate-400">
+      {attachmentsCount > 0 && (
+        <span
+          className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-xs text-sky-300"
+          title="Capturas adjuntas"
+        >
+          <Camera className="h-3.5 w-3.5" />
+          {attachmentsCount}
+        </span>
+      )}
+      {hasRawLog && (
+        <span
+          className="inline-flex items-center rounded bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
+          title="Log / Radiografía NT8 guardado"
+        >
+          <FileText className="h-3.5 w-3.5" />
+        </span>
+      )}
+      {hasNotes && (
+        <span
+          className="inline-flex items-center rounded bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-300"
+          title="Nota del trader guardada"
+        >
+          <StickyNote className="h-3.5 w-3.5" />
+        </span>
+      )}
+    </div>
+  );
+}
+
+const campaignColumnHelper = createColumnHelper<CampaignRowWithCum>();
 const pivotColumnHelper = createColumnHelper<PivotTreeNode>();
 
 export function TradingCubeGrid({
@@ -124,16 +200,40 @@ export function TradingCubeGrid({
   const [timeGranularity, setTimeGranularity] =
     useState<TimeGranularity>('daily');
 
-  useEffect(() => {
-    if (!isExpanded) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !hasActiveSubModal) {
-        onToggleExpand();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isExpanded, hasActiveSubModal, onToggleExpand]);
+  // Estados de tamaño, pantalla completa y densidad adaptativa del modal expandido
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [modalSize, setModalSize] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
+  const [containerDims, setContainerDims] = useState<{
+    width: number;
+    height: number;
+  }>({ width: 1200, height: 600 });
+
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const dragStateRef = useRef<{
+    edge: 'right' | 'bottom' | 'corner';
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
+
+  // Acumulado cronológico independiente por estrategia sobre el rango filtrado
+  const cumulativeByCampaignId = useMemo(
+    () => computeCumulativeByStrategy(campaigns),
+    [campaigns]
+  );
+
+  const campaignsWithCumulative = useMemo<CampaignRowWithCum[]>(
+    () =>
+      campaigns.map((camp) => ({
+        ...camp,
+        cumulativeStrategyPnl: cumulativeByCampaignId.get(camp.id) ?? 0,
+      })),
+    [campaigns, cumulativeByCampaignId]
+  );
 
   const usesTimeDimension = pivotLevels.includes('time');
 
@@ -146,6 +246,127 @@ export function TradingCubeGrid({
       dailyRows: cubes.byDate,
     });
   }, [viewMode, pivotLevels, timeGranularity, campaigns, cubes.byDate]);
+
+  useEffect(() => {
+    if (!isExpanded) {
+      setIsFullScreen(false);
+      setModalSize(null);
+      return;
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !hasActiveSubModal) {
+        onToggleExpand();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isExpanded, hasActiveSubModal, onToggleExpand]);
+
+  // Observar ancho/alto real del contenedor para ajustar densidad tipográfica dinámicamente
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      setContainerDims({
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isExpanded, isFullScreen]);
+
+  // Manejo de arrastre para redimensionar manualmente el modal expandido
+  const startResize = useCallback(
+    (edge: 'right' | 'bottom' | 'corner', e: React.PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const el = sectionRef.current;
+      const rect = el?.getBoundingClientRect();
+      const currentW =
+        rect?.width ??
+        modalSize?.width ??
+        Math.min(window.innerWidth * 0.95, 2200);
+      const currentH =
+        rect?.height ?? modalSize?.height ?? window.innerHeight * 0.88;
+
+      if (isFullScreen) {
+        setIsFullScreen(false);
+      }
+      setModalSize({
+        width: Math.round(currentW),
+        height: Math.round(currentH),
+      });
+
+      dragStateRef.current = {
+        edge,
+        startX: e.clientX,
+        startY: e.clientY,
+        startW: currentW,
+        startH: currentH,
+      };
+    },
+    [isFullScreen, modalSize]
+  );
+
+  useEffect(() => {
+    if (!isExpanded) return;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+
+      const minW = Math.min(720, window.innerWidth - 16);
+      const minH = Math.min(460, window.innerHeight - 16);
+      const maxW = window.innerWidth - 16;
+      const maxH = window.innerHeight - 16;
+
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+
+      setModalSize((prev) => {
+        const baseW = prev?.width ?? drag.startW;
+        const baseH = prev?.height ?? drag.startH;
+
+        const nextW =
+          drag.edge === 'right' || drag.edge === 'corner'
+            ? Math.max(minW, Math.min(maxW, Math.round(drag.startW + dx)))
+            : baseW;
+        const nextH =
+          drag.edge === 'bottom' || drag.edge === 'corner'
+            ? Math.max(minH, Math.min(maxH, Math.round(drag.startH + dy)))
+            : baseH;
+
+        return { width: nextW, height: nextH };
+      });
+    };
+
+    const handlePointerUp = () => {
+      dragStateRef.current = null;
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [isExpanded]);
+
+  const densityScale: GridDensityScale = useMemo(() => {
+    if (!isExpanded) return 'normal';
+    if (isFullScreen) return 'comfortable';
+    const w = modalSize?.width ?? containerDims.width;
+    const h = modalSize?.height ?? containerDims.height;
+    if (w < 940 || h < 560) return 'compact';
+    if (w >= 1280 && h >= 680) return 'comfortable';
+    return 'normal';
+  }, [isExpanded, isFullScreen, modalSize, containerDims]);
 
   const handleSelectQuickPreset = (id: 'campaigns' | PivotDimensionKey) => {
     if (id === 'campaigns') {
@@ -202,26 +423,54 @@ export function TradingCubeGrid({
     )
     .join(' → ');
 
+  const modalStyle: React.CSSProperties | undefined =
+    isExpanded && !isFullScreen && modalSize
+      ? {
+          width: `${modalSize.width}px`,
+          height: `${modalSize.height}px`,
+          minWidth: 'min(720px, calc(100vw - 16px))',
+          minHeight: 'min(460px, calc(100vh - 16px))',
+          maxWidth: 'calc(100vw - 16px)',
+          maxHeight: 'calc(100vh - 16px)',
+        }
+      : undefined;
+
+  const isCompactHeader = densityScale === 'compact';
+
   const sectionContent = (
     <section
+      ref={sectionRef}
+      style={modalStyle}
       onClick={isExpanded ? (e) => e.stopPropagation() : undefined}
       className={
         isExpanded
-          ? 'flex h-[88vh] w-[95vw] max-w-[2200px] flex-col gap-4 rounded-2xl border border-slate-700 bg-[#0f1624] p-6 shadow-2xl'
+          ? isFullScreen
+            ? 'relative flex h-screen w-screen flex-col gap-3 border border-slate-800 bg-[#0f1624] p-5 shadow-2xl'
+            : modalSize
+              ? 'relative flex flex-col gap-3 rounded-2xl border border-slate-700 bg-[#0f1624] p-5 shadow-2xl'
+              : 'relative flex h-[88vh] w-[95vw] min-w-[min(720px,calc(100vw-16px))] min-h-[min(460px,calc(100vh-16px))] max-w-[2200px] flex-col gap-4 rounded-2xl border border-slate-700 bg-[#0f1624] p-5 shadow-2xl'
           : 'space-y-4 rounded-xl border border-slate-800 bg-[#0f1624] p-5'
       }
     >
       <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-100">
+        <div className="min-w-0">
+          <h2
+            className={`font-semibold text-slate-100 ${
+              isCompactHeader ? 'text-base' : 'text-lg'
+            }`}
+          >
             Grilla y Cubo Analítico
           </h2>
-          <p className="text-sm text-slate-400">
+          <p
+            className={`text-slate-400 ${
+              isCompactHeader ? 'text-xs' : 'text-sm'
+            }`}
+          >
             {viewMode === 'campaigns'
               ? 'Lista de Campañas consolidadas. Expande para ver patas (_C1/_T1) o haz doble clic en una fila para abrir el Expediente.'
               : pivotLevels.length === 1 && pivotLevels[0] === 'time'
-                ? 'Jerarquía temporal estricta (Anual → Semestral → Trimestral → Mensual → Semanal → Diaria). Haz doble clic en una sesión diaria para abrir el Expediente del Día.'
-                : `Cubo dinámico combinado (${pivotSummaryPath}). Haz clic en una fila para desplegar sus subniveles.`}
+                ? 'Jerarquía temporal estricta (Anual → Semestral → Trimestral → Mensual → Semanal → Diaria). Haz clic para desplegar campañas o doble clic en una sesión diaria para Expediente del Día.'
+                : `Cubo dinámico combinado (${pivotSummaryPath}). Haz clic en cualquier fila para desplegar subniveles o ver sus campañas.`}
           </p>
         </div>
 
@@ -238,7 +487,11 @@ export function TradingCubeGrid({
                 key={opt.id}
                 type="button"
                 onClick={() => handleSelectQuickPreset(opt.id)}
-                className={`rounded-lg px-3.5 py-2 text-sm font-medium transition ${
+                className={`rounded-lg font-medium transition ${
+                  isCompactHeader
+                    ? 'px-2.5 py-1.5 text-xs'
+                    : 'px-3.5 py-2 text-sm'
+                } ${
                   isActive
                     ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
                     : 'border border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
@@ -249,15 +502,52 @@ export function TradingCubeGrid({
             );
           })}
 
+          {isExpanded && (
+            <button
+              type="button"
+              onClick={() => setIsFullScreen((prev) => !prev)}
+              title={
+                isFullScreen
+                  ? 'Restaurar tamaño normal del modal'
+                  : 'Maximizar a pantalla completa real (100vw × 100vh)'
+              }
+              className={`inline-flex items-center gap-1.5 rounded-lg border font-semibold transition ${
+                isCompactHeader
+                  ? 'px-2.5 py-1.5 text-xs'
+                  : 'px-3 py-2 text-sm'
+              } ${
+                isFullScreen
+                  ? 'border-sky-500/40 bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                  : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/40 hover:text-sky-300'
+              }`}
+            >
+              {isFullScreen ? (
+                <>
+                  <Shrink className="h-4 w-4" />
+                  <span>Tamaño normal</span>
+                </>
+              ) : (
+                <>
+                  <Expand className="h-4 w-4" />
+                  <span>Pantalla completa</span>
+                </>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleExpand}
             title={
               isExpanded
                 ? 'Contraer tabla y volver al dashboard (Esc)'
-                : 'Maximizar tabla a pantalla completa (95vw x 88vh)'
+                : 'Abrir tabla en visor amplio redimensionable'
             }
-            className={`ml-1 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold transition ${
+            className={`ml-0.5 inline-flex items-center gap-1.5 rounded-lg font-semibold transition ${
+              isCompactHeader
+                ? 'px-2.5 py-1.5 text-xs'
+                : 'px-3.5 py-2 text-sm'
+            } ${
               isExpanded
                 ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40 hover:bg-emerald-500/30'
                 : 'border border-slate-700 bg-slate-800/80 text-slate-200 hover:border-sky-500/40 hover:text-sky-300'
@@ -279,7 +569,7 @@ export function TradingCubeGrid({
       </div>
 
       {viewMode === 'pivot' && (
-        <div className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/45 p-3.5">
+        <div className="space-y-2.5 rounded-xl border border-slate-800/90 bg-slate-900/45 p-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-sky-300">
               <Layers className="h-3.5 w-3.5" />
@@ -359,7 +649,7 @@ export function TradingCubeGrid({
           </div>
 
           {usesTimeDimension && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2.5">
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2">
               <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-slate-400">
                 Granularidad de Tiempo:
               </span>
@@ -368,7 +658,7 @@ export function TradingCubeGrid({
                   key={opt.id}
                   type="button"
                   onClick={() => setTimeGranularity(opt.id)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition ${
+                  className={`rounded-md px-3 py-1 text-xs font-semibold transition ${
                     timeGranularity === opt.id
                       ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
                       : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
@@ -385,7 +675,7 @@ export function TradingCubeGrid({
       {viewMode === 'pivot' &&
         usesTimeDimension &&
         auditIncompleteDates.length > 0 && (
-          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs sm:text-sm text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
               <span className="font-semibold">
@@ -412,8 +702,9 @@ export function TradingCubeGrid({
 
       {viewMode === 'campaigns' ? (
         <CampaignsTable
-          data={campaigns}
+          data={campaignsWithCumulative}
           isExpanded={isExpanded}
+          densityScale={densityScale}
           onCampaignDoubleClick={onCampaignDoubleClick}
         />
       ) : (
@@ -423,8 +714,36 @@ export function TradingCubeGrid({
           levels={pivotLevels}
           timeGranularity={timeGranularity}
           isExpanded={isExpanded}
+          densityScale={densityScale}
+          cumulativeByCampaignId={cumulativeByCampaignId}
+          onCampaignSelect={onCampaignDoubleClick}
           onSessionDoubleClick={onSessionDoubleClick}
         />
+      )}
+
+      {/* Controladores de redimensionamiento manual en modal expandido */}
+      {isExpanded && !isFullScreen && (
+        <>
+          <div
+            onPointerDown={(e) => startResize('right', e)}
+            title="Arrastra para ajustar el ancho"
+            className="absolute right-0 top-4 bottom-4 w-2 cursor-ew-resize rounded-r hover:bg-sky-500/30"
+          />
+          <div
+            onPointerDown={(e) => startResize('bottom', e)}
+            title="Arrastra para ajustar el alto"
+            className="absolute bottom-0 left-4 right-4 h-2 cursor-ns-resize rounded-b hover:bg-sky-500/30"
+          />
+          <div
+            onPointerDown={(e) => startResize('corner', e)}
+            title="Arrastra la esquina para redimensionar"
+            className="absolute bottom-1 right-1 z-20 flex h-5 w-5 cursor-nwse-resize items-end justify-end rounded p-0.5 text-slate-400 hover:bg-sky-500/20 hover:text-sky-300"
+          >
+            <svg viewBox="0 0 12 12" className="h-3.5 w-3.5 fill-current">
+              <path d="M11 2v9H2l9-9zm-3 5v4H4l4-4z" opacity="0.65" />
+            </svg>
+          </div>
+        </>
       )}
     </section>
   );
@@ -435,7 +754,9 @@ export function TradingCubeGrid({
         onClick={() => {
           if (!hasActiveSubModal) onToggleExpand();
         }}
-        className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 backdrop-blur-sm sm:p-5"
+        className={`fixed inset-0 z-40 flex items-center justify-center bg-black/75 backdrop-blur-sm ${
+          isFullScreen ? 'p-0' : 'p-2 sm:p-4'
+        }`}
       >
         {sectionContent}
       </div>
@@ -448,16 +769,19 @@ export function TradingCubeGrid({
 function CampaignsTable({
   data,
   isExpanded,
+  densityScale,
   onCampaignDoubleClick,
 }: {
-  data: AnalyticsCampaignRow[];
+  data: CampaignRowWithCum[];
   isExpanded: boolean;
+  densityScale: GridDensityScale;
   onCampaignDoubleClick: (campaign: AnalyticsCampaignRow) => void;
 }) {
   const [sorting, setSorting] = useState<SortingState>([
     { id: 'entryTime', desc: true },
   ]);
   const [expanded, setExpanded] = useState<ExpandedState>({});
+  const d = getDensityClasses(densityScale);
 
   const columns = useMemo(
     () => [
@@ -476,9 +800,9 @@ function CampaignsTable({
               title="Ver patas de la campaña"
             >
               {row.getIsExpanded() ? (
-                <ChevronDown className={isExpanded ? 'h-5 w-5' : 'h-4 w-4'} />
+                <ChevronDown className="h-4 w-4" />
               ) : (
-                <ChevronRight className={isExpanded ? 'h-5 w-5' : 'h-4 w-4'} />
+                <ChevronRight className="h-4 w-4" />
               )}
             </button>
           ) : null,
@@ -486,11 +810,7 @@ function CampaignsTable({
       campaignColumnHelper.accessor('entryTime', {
         header: 'Fecha / Entrada',
         cell: (info) => (
-          <div
-            className={`font-mono text-slate-200 ${
-              isExpanded ? 'text-[15px]' : 'text-sm'
-            }`}
-          >
+          <div className={`whitespace-nowrap font-mono text-slate-200 ${d.tableText}`}>
             {info.getValue().replace('T', ' ')}
           </div>
         ),
@@ -499,9 +819,7 @@ function CampaignsTable({
         header: 'Cuenta',
         cell: (info) => (
           <span
-            className={`rounded bg-slate-800 font-medium text-sky-300 ${
-              isExpanded ? 'px-2.5 py-1 text-sm' : 'px-2 py-0.5 text-xs'
-            }`}
+            className={`rounded bg-slate-800 px-2 py-0.5 font-medium text-sky-300 ${d.badgeText}`}
           >
             {info.getValue()}
           </span>
@@ -510,18 +828,12 @@ function CampaignsTable({
       campaignColumnHelper.accessor('strategyCode', {
         header: 'Estrategia · Ver.',
         cell: ({ row }) => (
-          <div>
-            <span
-              className={`font-medium text-slate-200 ${
-                isExpanded ? 'text-base' : 'text-sm'
-              }`}
-            >
+          <div className="whitespace-nowrap">
+            <span className={`font-medium text-slate-200 ${d.tableText}`}>
               {row.original.strategyCode}
             </span>
             <span
-              className={`ml-2 rounded bg-slate-800/80 px-2 py-0.5 font-mono text-slate-300 ${
-                isExpanded ? 'text-sm' : 'text-xs'
-              }`}
+              className={`ml-2 rounded bg-slate-800/80 px-2 py-0.5 font-mono text-slate-300 ${d.badgeText}`}
             >
               {row.original.versionTag}
             </span>
@@ -537,7 +849,7 @@ function CampaignsTable({
                 {row.original.setupName}
               </span>
               <span
-                className={`rounded px-2 py-0.5 text-xs font-semibold ${
+                className={`rounded px-2 py-0.5 font-semibold ${d.badgeText} ${
                   row.original.direction === 'LONG'
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-rose-500/15 text-rose-300'
@@ -551,13 +863,13 @@ function CampaignsTable({
                 {row.original.tags.slice(0, 3).map((t) => (
                   <span
                     key={t}
-                    className="rounded bg-sky-500/10 px-2 py-0.5 text-xs text-sky-300"
+                    className={`rounded bg-sky-500/10 px-2 py-0.5 text-sky-300 ${d.badgeText}`}
                   >
                     #{t}
                   </span>
                 ))}
                 {row.original.tags.length > 3 && (
-                  <span className="text-xs text-slate-400">
+                  <span className={`text-slate-400 ${d.badgeText}`}>
                     +{row.original.tags.length - 3}
                   </span>
                 )}
@@ -569,12 +881,8 @@ function CampaignsTable({
       campaignColumnHelper.accessor('totalQty', {
         header: 'Qty / Patas',
         cell: ({ row }) => (
-          <span className="inline-flex items-center gap-1.5 tabular-nums text-slate-300">
-            <Layers
-              className={`${
-                isExpanded ? 'h-4 w-4' : 'h-4 w-4'
-              } text-slate-500`}
-            />
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums text-slate-300">
+            <Layers className="h-4 w-4 text-slate-500" />
             {row.original.totalQty} ({row.original.legs.length})
           </span>
         ),
@@ -582,11 +890,7 @@ function CampaignsTable({
       campaignColumnHelper.accessor('maeMax', {
         header: 'MAE / MFE',
         cell: ({ row }) => (
-          <span
-            className={`tabular-nums text-slate-300 ${
-              isExpanded ? 'text-[15px]' : 'text-sm'
-            }`}
-          >
+          <span className={`whitespace-nowrap tabular-nums text-slate-300 ${d.tableText}`}>
             ${row.original.maeMax.toFixed(2)} / ${row.original.mfeMax.toFixed(2)}
           </span>
         ),
@@ -594,7 +898,7 @@ function CampaignsTable({
       campaignColumnHelper.accessor('commission', {
         header: 'Comisión',
         cell: (info) => (
-          <span className="tabular-nums text-slate-400">
+          <span className="whitespace-nowrap tabular-nums text-slate-400">
             {formatMoney(info.getValue())}
           </span>
         ),
@@ -605,8 +909,28 @@ function CampaignsTable({
           const v = info.getValue();
           return (
             <span
-              className={`font-bold tabular-nums ${
+              className={`whitespace-nowrap font-bold tabular-nums ${
                 v >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {formatMoney(v, true)}
+            </span>
+          );
+        },
+      }),
+      campaignColumnHelper.accessor('cumulativeStrategyPnl', {
+        header: () => (
+          <span title="Acumulado cronológico por estrategia en el rango filtrado">
+            Acumulado
+          </span>
+        ),
+        cell: ({ row, getValue }) => {
+          const v = getValue();
+          return (
+            <span
+              title={`Acumulado cronológico de ${row.original.strategyCode} en el rango filtrado`}
+              className={`whitespace-nowrap font-bold tabular-nums ${
+                v >= 0 ? 'text-emerald-300' : 'text-rose-300'
               }`}
             >
               {formatMoney(v, true)}
@@ -618,37 +942,15 @@ function CampaignsTable({
         id: 'evidence',
         header: 'Evidencia',
         cell: ({ row }) => (
-          <div className="flex items-center justify-end gap-1.5 text-slate-400">
-            {row.original.attachmentsCount > 0 && (
-              <span
-                className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 text-xs text-sky-300"
-                title="Capturas adjuntas"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                {row.original.attachmentsCount}
-              </span>
-            )}
-            {row.original.hasRawLog && (
-              <span
-                className="inline-flex items-center rounded bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300"
-                title="Log / Radiografía NT8 guardado"
-              >
-                <FileText className="h-3.5 w-3.5" />
-              </span>
-            )}
-            {row.original.hasNotes && (
-              <span
-                className="inline-flex items-center rounded bg-emerald-500/15 px-2 py-0.5 text-xs text-emerald-300"
-                title="Nota del trader guardada"
-              >
-                <StickyNote className="h-3.5 w-3.5" />
-              </span>
-            )}
-          </div>
+          <EvidenceBadges
+            attachmentsCount={row.original.attachmentsCount}
+            hasRawLog={row.original.hasRawLog}
+            hasNotes={row.original.hasNotes}
+          />
         ),
       }),
     ],
-    [isExpanded]
+    [d.badgeText, d.tableText]
   );
 
   const table = useReactTable({
@@ -677,13 +979,9 @@ function CampaignsTable({
         isExpanded ? 'min-h-0 flex-1' : 'max-h-[580px]'
       }`}
     >
-      <table
-        className={`w-full text-left ${isExpanded ? 'text-base' : 'text-sm'}`}
-      >
+      <table className={`w-full text-left ${d.tableText}`}>
         <thead
-          className={`sticky top-0 z-10 border-b border-slate-800 bg-[#0d1422] text-slate-300 shadow-[0_1px_0_0_#1e293b] ${
-            isExpanded ? 'text-sm' : 'text-[13px]'
-          }`}
+          className={`sticky top-0 z-10 border-b border-slate-800 bg-[#0d1422] text-slate-300 shadow-[0_1px_0_0_#1e293b] ${d.headText}`}
         >
           {table.getHeaderGroups().map((hg) => (
             <tr key={hg.id}>
@@ -697,9 +995,7 @@ function CampaignsTable({
                         ? header.column.getToggleSortingHandler()
                         : undefined
                     }
-                    className={`font-semibold ${
-                      isExpanded ? 'px-4 py-3.5' : 'px-3.5 py-3'
-                    } ${
+                    className={`whitespace-nowrap font-semibold ${d.headPad} ${
                       canSort
                         ? 'cursor-pointer select-none hover:text-white'
                         : ''
@@ -727,10 +1023,7 @@ function CampaignsTable({
                 title="Doble clic para abrir Expediente del Trade"
               >
                 {row.getVisibleCells().map((cell) => (
-                  <td
-                    key={cell.id}
-                    className={isExpanded ? 'px-4 py-3.5' : 'px-3.5 py-3'}
-                  >
+                  <td key={cell.id} className={d.cellPad}>
                     {flexRender(cell.column.columnDef.cell, cell.getContext())}
                   </td>
                 ))}
@@ -747,9 +1040,7 @@ function CampaignsTable({
                         {row.original.legs.map((leg) => (
                           <div
                             key={leg.id}
-                            className={`grid grid-cols-2 gap-2 rounded border border-slate-800 bg-slate-900/60 px-3.5 py-2 sm:grid-cols-6 ${
-                              isExpanded ? 'text-sm' : 'text-xs'
-                            }`}
+                            className={`grid grid-cols-2 gap-2 rounded border border-slate-800 bg-slate-900/60 px-3.5 py-2 sm:grid-cols-7 ${d.badgeText}`}
                           >
                             <span className="font-mono text-sky-300">
                               {leg.entryName}
@@ -775,6 +1066,12 @@ function CampaignsTable({
                             >
                               {formatMoney(leg.netPnl, true)}
                             </span>
+                            <span
+                              className="text-right text-slate-600"
+                              title="El acumulado corresponde al cierre de campaña"
+                            >
+                              —
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -795,30 +1092,41 @@ function PivotTreeTable({
   levels,
   timeGranularity,
   isExpanded,
+  densityScale,
+  cumulativeByCampaignId,
+  onCampaignSelect,
   onSessionDoubleClick,
 }: {
   data: PivotTreeNode[];
   levels: PivotDimensionKey[];
   timeGranularity: TimeGranularity;
   isExpanded: boolean;
+  densityScale: GridDensityScale;
+  cumulativeByCampaignId: Map<number, number>;
+  onCampaignSelect: (campaign: AnalyticsCampaignRow) => void;
   onSessionDoubleClick: (sessionId: number) => void;
 }) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const [expanded, setExpanded] = useState<ExpandedState>({});
+  const d = getDensityClasses(densityScale);
 
   useEffect(() => {
     setExpanded({});
   }, [levels, timeGranularity]);
 
   const hasNestedChildren = useMemo(
-    () => data.some((node) => node.children.length > 0),
+    () =>
+      data.some(
+        (node) =>
+          node.children.length > 0 || (node.matchedCampaigns?.length ?? 0) > 0
+      ),
     [data]
   );
 
   const primaryDimensionLabel =
     levels.length === 1 && levels[0] === 'time'
       ? `Período (${TIME_GRANULARITY_OPTIONS.find((t) => t.id === timeGranularity)?.label ?? timeGranularity})`
-      : levels.map((d) => PIVOT_DIMENSION_LABELS[d]).join(' → ');
+      : levels.map((dim) => PIVOT_DIMENSION_LABELS[dim]).join(' → ');
 
   const columns = useMemo<ColumnDef<PivotTreeNode, any>[]>(
     () => [
@@ -861,7 +1169,9 @@ function PivotTreeTable({
 
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded bg-slate-800/90 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+                  <span
+                    className={`rounded bg-slate-800/90 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-300`}
+                  >
                     {item.levelBadge}
                   </span>
                   <span className="font-semibold text-slate-100">
@@ -911,7 +1221,7 @@ function PivotTreeTable({
             return <span className="text-slate-500">—</span>;
           }
           return (
-            <span className="tabular-nums text-slate-300">
+            <span className="whitespace-nowrap tabular-nums text-slate-300">
               {row.original.activeDays}{' '}
               <span className="text-slate-500">/</span>{' '}
               <span className="text-amber-300">
@@ -924,7 +1234,7 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('count', {
         header: 'Campañas / Patas',
         cell: ({ row }) => (
-          <span className="tabular-nums text-slate-200">
+          <span className="whitespace-nowrap tabular-nums text-slate-200">
             {row.original.count}{' '}
             <span className="text-xs text-slate-500">
               {row.original.isLegLevel ? 'patas' : 'camp.'}
@@ -935,7 +1245,7 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('winRate', {
         header: 'Win %',
         cell: (info) => (
-          <span className="tabular-nums text-slate-200">
+          <span className="whitespace-nowrap tabular-nums text-slate-200">
             {info.getValue().toFixed(1)}%
           </span>
         ),
@@ -943,7 +1253,9 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('profitFactorLabel', {
         header: 'Profit Factor',
         cell: (info) => (
-          <span className="tabular-nums text-slate-200">{info.getValue()}</span>
+          <span className="whitespace-nowrap tabular-nums text-slate-200">
+            {info.getValue()}
+          </span>
         ),
       }),
       pivotColumnHelper.accessor('netPnl', {
@@ -952,7 +1264,7 @@ function PivotTreeTable({
           const v = info.getValue();
           return (
             <span
-              className={`font-bold tabular-nums ${
+              className={`whitespace-nowrap font-bold tabular-nums ${
                 v > 0
                   ? 'text-emerald-400'
                   : v < 0
@@ -968,7 +1280,7 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('commission', {
         header: 'Comisión',
         cell: (info) => (
-          <span className="tabular-nums text-slate-400">
+          <span className="whitespace-nowrap tabular-nums text-slate-400">
             {formatMoney(info.getValue())}
           </span>
         ),
@@ -976,7 +1288,7 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('maeMax', {
         header: 'MAE Máx',
         cell: (info) => (
-          <span className="tabular-nums text-slate-300">
+          <span className="whitespace-nowrap tabular-nums text-slate-300">
             {formatMoney(info.getValue())}
           </span>
         ),
@@ -984,7 +1296,7 @@ function PivotTreeTable({
       pivotColumnHelper.accessor('mfeMax', {
         header: 'MFE Máx',
         cell: (info) => (
-          <span className="tabular-nums text-slate-300">
+          <span className="whitespace-nowrap tabular-nums text-slate-300">
             {formatMoney(info.getValue())}
           </span>
         ),
@@ -1044,7 +1356,9 @@ function PivotTreeTable({
     onSortingChange: setSorting,
     onExpandedChange: setExpanded,
     getSubRows: (row) => row.children,
-    getRowCanExpand: (row) => row.original.children.length > 0,
+    getRowCanExpand: (row) =>
+      row.original.children.length > 0 ||
+      (row.original.matchedCampaigns?.length ?? 0) > 0,
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
@@ -1067,10 +1381,10 @@ function PivotTreeTable({
       }
     >
       {hasNestedChildren && (
-        <div className="flex items-center justify-between text-xs text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
           <span>
-            Haz clic en una fila padre para desplegar el siguiente nivel (o en
-            una sesión diaria con doble clic para abrir su Expediente).
+            Haz clic en una fila para desplegar subniveles o ver sus campañas
+            individuales (clic en una campaña para abrir su Expediente).
           </span>
           <button
             type="button"
@@ -1097,13 +1411,9 @@ function PivotTreeTable({
           isExpanded ? 'min-h-0 flex-1' : 'max-h-[580px]'
         }`}
       >
-        <table
-          className={`w-full text-left ${isExpanded ? 'text-base' : 'text-sm'}`}
-        >
+        <table className={`w-full text-left ${d.tableText}`}>
           <thead
-            className={`sticky top-0 z-10 border-b border-slate-800 bg-[#0d1422] text-slate-300 shadow-[0_1px_0_0_#1e293b] ${
-              isExpanded ? 'text-sm' : 'text-[13px]'
-            }`}
+            className={`sticky top-0 z-10 border-b border-slate-800 bg-[#0d1422] text-slate-300 shadow-[0_1px_0_0_#1e293b] ${d.headText}`}
           >
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>
@@ -1117,9 +1427,7 @@ function PivotTreeTable({
                           ? header.column.getToggleSortingHandler()
                           : undefined
                       }
-                      className={`font-semibold ${
-                        isExpanded ? 'px-4 py-3.5' : 'px-3.5 py-3'
-                      } ${
+                      className={`whitespace-nowrap font-semibold ${d.headPad} ${
                         canSort
                           ? 'cursor-pointer select-none hover:text-white'
                           : ''
@@ -1143,45 +1451,184 @@ function PivotTreeTable({
               const canExpand = row.getCanExpand();
               const sessionId = row.original.sessionId;
               const isSubRow = row.depth > 0;
+              const leafCampaigns =
+                row.original.children.length === 0
+                  ? row.original.matchedCampaigns ?? []
+                  : [];
 
               return (
-                <tr
-                  key={row.id}
-                  onClick={() => {
-                    if (canExpand) row.toggleExpanded();
-                  }}
-                  onDoubleClick={() => {
-                    if (sessionId) {
-                      onSessionDoubleClick(sessionId);
+                <Fragment key={row.id}>
+                  <tr
+                    onClick={() => {
+                      if (canExpand) row.toggleExpanded();
+                    }}
+                    onDoubleClick={() => {
+                      if (sessionId) {
+                        onSessionDoubleClick(sessionId);
+                      }
+                    }}
+                    className={`transition ${
+                      isSubRow ? 'bg-[#0b111d]/80' : ''
+                    } ${
+                      canExpand || sessionId
+                        ? 'cursor-pointer hover:bg-slate-800/45'
+                        : ''
+                    }`}
+                    title={
+                      sessionId
+                        ? 'Clic para ver campañas del día · Doble clic para abrir Expediente del Día'
+                        : canExpand
+                          ? 'Clic para expandir / contraer'
+                          : undefined
                     }
-                  }}
-                  className={`transition ${
-                    isSubRow ? 'bg-[#0b111d]/80' : ''
-                  } ${
-                    canExpand || sessionId
-                      ? 'cursor-pointer hover:bg-slate-800/45'
-                      : ''
-                  }`}
-                  title={
-                    sessionId
-                      ? 'Doble clic para abrir Expediente del Día (gráficas y comentario)'
-                      : canExpand
-                        ? 'Clic para expandir / contraer subnivel'
-                        : undefined
-                  }
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <td
-                      key={cell.id}
-                      className={isExpanded ? 'px-4 py-3.5' : 'px-3.5 py-3'}
-                    >
-                      {flexRender(
-                        cell.column.columnDef.cell,
-                        cell.getContext()
-                      )}
-                    </td>
-                  ))}
-                </tr>
+                  >
+                    {row.getVisibleCells().map((cell) => (
+                      <td key={cell.id} className={d.cellPad}>
+                        {flexRender(
+                          cell.column.columnDef.cell,
+                          cell.getContext()
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+
+                  {row.getIsExpanded() && leafCampaigns.length > 0 && (
+                    <tr className="bg-[#070b14]/95">
+                      <td
+                        colSpan={row.getVisibleCells().length}
+                        className="px-5 py-3"
+                      >
+                        <div className="space-y-2 rounded-lg border border-slate-800/90 bg-[#0b101b] p-3">
+                          <div className="flex items-center justify-between text-xs text-slate-400">
+                            <span className="font-semibold text-sky-300">
+                              Campañas incluidas en &ldquo;{row.original.label}&rdquo; (
+                              {leafCampaigns.length})
+                            </span>
+                            <span>Clic en cualquier fila para abrir su Expediente</span>
+                          </div>
+                          <div className="overflow-x-auto">
+                            <table className={`w-full text-left ${d.badgeText}`}>
+                              <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                                <tr>
+                                  <th className="px-2.5 py-2">Entrada</th>
+                                  <th className="px-2.5 py-2">Cuenta</th>
+                                  <th className="px-2.5 py-2">Estrategia · Ver.</th>
+                                  <th className="px-2.5 py-2">Setup · Dir.</th>
+                                  <th className="px-2.5 py-2">Motivo Salida</th>
+                                  <th className="px-2.5 py-2">MAE / MFE</th>
+                                  <th className="px-2.5 py-2 text-right">
+                                    PnL Neto
+                                  </th>
+                                  <th
+                                    className="px-2.5 py-2 text-right"
+                                    title="Acumulado cronológico por estrategia en el rango filtrado"
+                                  >
+                                    Acumulado
+                                  </th>
+                                  <th className="px-2.5 py-2 text-right">
+                                    Evidencia
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/60">
+                                {leafCampaigns.map((camp) => {
+                                  const exitNames = Array.from(
+                                    new Set(camp.legs.map((l) => l.exitName))
+                                  ).join(', ');
+                                  const cum =
+                                    cumulativeByCampaignId.get(camp.id) ?? 0;
+
+                                  return (
+                                    <tr
+                                      key={camp.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onCampaignSelect(camp);
+                                      }}
+                                      onDoubleClick={(e) => {
+                                        e.stopPropagation();
+                                        onCampaignSelect(camp);
+                                      }}
+                                      className="cursor-pointer transition hover:bg-sky-500/10"
+                                      title="Abrir Expediente del Trade"
+                                    >
+                                      <td className="whitespace-nowrap px-2.5 py-2 font-mono text-slate-200">
+                                        {camp.entryTime.replace('T', ' ')}
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-2">
+                                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">
+                                          {camp.accountName}
+                                        </span>
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-2 text-slate-200">
+                                        {camp.strategyCode}{' '}
+                                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-400">
+                                          {camp.versionTag}
+                                        </span>
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-2">
+                                        <span className="font-semibold text-slate-100">
+                                          {camp.setupName}
+                                        </span>
+                                        <span
+                                          className={`ml-1.5 rounded px-1.5 py-0.5 font-semibold ${
+                                            camp.direction === 'LONG'
+                                              ? 'bg-emerald-500/15 text-emerald-300'
+                                              : 'bg-rose-500/15 text-rose-300'
+                                          }`}
+                                        >
+                                          {camp.direction}
+                                        </span>
+                                      </td>
+                                      <td
+                                        className="max-w-[220px] truncate px-2.5 py-2 text-slate-300"
+                                        title={exitNames}
+                                      >
+                                        {exitNames || '—'}
+                                      </td>
+                                      <td className="whitespace-nowrap px-2.5 py-2 tabular-nums text-slate-400">
+                                        ${camp.maeMax.toFixed(2)} / $
+                                        {camp.mfeMax.toFixed(2)}
+                                      </td>
+                                      <td
+                                        className={`whitespace-nowrap px-2.5 py-2 text-right font-bold tabular-nums ${
+                                          camp.netPnl >= 0
+                                            ? 'text-emerald-400'
+                                            : 'text-rose-400'
+                                        }`}
+                                      >
+                                        {formatMoney(camp.netPnl, true)}
+                                      </td>
+                                      <td
+                                        className={`whitespace-nowrap px-2.5 py-2 text-right font-bold tabular-nums ${
+                                          cum >= 0
+                                            ? 'text-emerald-300'
+                                            : 'text-rose-300'
+                                        }`}
+                                        title={`Acumulado cronológico de ${camp.strategyCode} en el rango filtrado`}
+                                      >
+                                        {formatMoney(cum, true)}
+                                      </td>
+                                      <td className="px-2.5 py-2 text-right">
+                                        <EvidenceBadges
+                                          attachmentsCount={
+                                            camp.attachmentsCount
+                                          }
+                                          hasRawLog={camp.hasRawLog}
+                                          hasNotes={camp.hasNotes}
+                                        />
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
               );
             })}
           </tbody>

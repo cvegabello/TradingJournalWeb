@@ -6,6 +6,7 @@ import {
   Filter,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   RotateCcw,
   Search,
   UploadCloud,
@@ -50,6 +51,15 @@ const EMPTY_FILTERS: FilterState = {
   hourTo: '',
 };
 
+function formatClockTime(date: Date): string {
+  return date.toLocaleTimeString('es-CO', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  });
+}
+
 export function DashboardClient({
   initialData,
 }: {
@@ -58,6 +68,7 @@ export function DashboardClient({
   const [data, setData] = useState<AnalyticsDashboardResponse>(initialData);
   const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
   const [isLoading, setIsLoading] = useState(false);
+  const [lastUpdatedLabel, setLastUpdatedLabel] = useState<string>('');
   const [isFiltersOpen, setIsFiltersOpen] = useState(true);
   const [isGridExpanded, setIsGridExpanded] = useState(false);
   const [selectedCampaignId, setSelectedCampaignId] = useState<number | null>(
@@ -104,11 +115,20 @@ export function DashboardClient({
       if (res.ok) {
         const json = (await res.json()) as AnalyticsDashboardResponse;
         setData(json);
+        setLastUpdatedLabel(formatClockTime(new Date()));
       }
     } finally {
       setIsLoading(false);
     }
   }, []);
+
+  const handleRefreshPreservingFilters = useCallback(() => {
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    void fetchFiltered(filters);
+  }, [fetchFiltered, filters]);
 
   function updateFilter<K extends keyof FilterState>(
     key: K,
@@ -143,6 +163,7 @@ export function DashboardClient({
 
   useEffect(() => {
     setData(initialData);
+    setLastUpdatedLabel(formatClockTime(new Date()));
   }, [initialData]);
 
   useEffect(() => {
@@ -441,6 +462,16 @@ export function DashboardClient({
             )}
           </div>
 
+          <button
+            type="button"
+            onClick={handleRefreshPreservingFilters}
+            disabled={isLoading}
+            title="Refrescar datos conservando filtros actuales"
+            className="rounded-lg border border-slate-700 bg-slate-800/80 p-2 text-sky-300 transition hover:border-sky-500/50 hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+          </button>
+
           {activeFilterCount > 0 && (
             <button
               type="button"
@@ -454,8 +485,42 @@ export function DashboardClient({
         </aside>
       )}
 
-      {/* ÁREA PRINCIPAL DERECHA: KPIs + GRÁFICAS + CUBO */}
-      <div className="min-w-0 flex-1 space-y-6">
+      {/* ÁREA PRINCIPAL DERECHA: BARRA DE ACCIÓN + KPIs + GRÁFICAS + CUBO */}
+      <div className="min-w-0 flex-1 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-[#0f1624] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
+            <span className="font-semibold text-slate-200">
+              Resumen Analítico
+            </span>
+            {activeFilterCount > 0 ? (
+              <span className="rounded-full bg-sky-500/15 px-2.5 py-0.5 font-semibold text-sky-300 ring-1 ring-sky-500/30">
+                {activeFilterCount} filtro(s) activo(s)
+              </span>
+            ) : (
+              <span className="text-slate-500">Sin filtros aplicados</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            {lastUpdatedLabel && (
+              <span className="font-mono text-xs text-slate-400">
+                Actualizado {lastUpdatedLabel}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleRefreshPreservingFilters}
+              disabled={isLoading}
+              title="Consultar la BD manteniendo los filtros activos"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`}
+              />
+              <span>{isLoading ? 'Actualizando...' : 'Refrescar'}</span>
+            </button>
+          </div>
+        </div>
         {!hasAnyData ? (
           <section className="rounded-xl border border-dashed border-slate-800 bg-[#0f1624] p-10 text-center">
             <h2 className="text-lg font-semibold text-slate-100">
